@@ -1,0 +1,1128 @@
+mod budget_monitor;
+mod desktop_session;
+mod policy;
+
+use std::{collections::BTreeSet, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
+
+use tokio::{
+    net::TcpListener,
+    sync::{Semaphore, mpsc, oneshot, watch},
+    time::timeout,
+};
+use tracing::{error, info, warn};
+
+use crate::{
+    dashboard::{DASHBOARD_SCHEMA_VERSION, DashboardPolicy, DashboardStatus},
+    dashboard_server::{self, DashboardHttpState, DashboardOperation},
+    desktop::{
+        app_catalog::{DiscoveredApplication, discover_applications},
+        backend::DesktopBackend,
+        model::{Window, WindowEvent},
+    },
+    enforcement::{
+        controller::{BlockReason, EnforcementController},
+        strategy::resolve_strategy,
+    },
+    error::{Error, Result},
+    ipc::{
+        protocol::{Command, Reply, ReplyData},
+        server::{ServerRequest, bind_control_socket, serve_connection_with_site_rules},
+    },
+    timer::{Timer, TimerCommand, TimerMode, TimerView},
+    website::{WebsiteBlockRule, effective_rules},
+};
+
+use self::{
+    budget_monitor::{BudgetEvaluation, BudgetRules},
+    desktop_session::DesktopEvent,
+    policy::{dashboard_app_profiles, matcher_for_policy, prepare_policy, sync_policy_aliases},
+};
+
+const EVENT_QUEUE_CAPACITY: usize = 128;
+const CONTROL_QUEUE_CAPACITY: usize = 32;
+const DASHBOARD_QUEUE_CAPACITY: usize = 16;
+const MAX_CLIENT_TASKS: usize = 32;
+
+struct Daemon {
+    controller: EnforcementController,
+    manual_focus: bool,
+    timer: Timer,
+    timer_path: PathBuf,
+    timer_dirty: bool,
+    desktop_connected: bool,
+    focus_error: Option<String>,
+    policy: DashboardPolicy,
+    policy_path: PathBuf,
+    catalog: Vec<DiscoveredApplication>,
+    budget_rules: watch::Sender<BudgetRules>,
+    published_policy: watch::Sender<DashboardPolicy>,
+    published_status: watch::Sender<DashboardStatus>,
+    published_site_rules: watch::Sender<Vec<WebsiteBlockRule>>,
+    site_budget_blocked: BTreeSet<String>,
+}
+
+pub async fn run() -> Result<()> {
+    let bound = bind_control_socket()?;
+    let policy_path = DashboardPolicy::path();
+    let policy = DashboardPolicy::load_or_seed(&policy_path, DashboardPolicy::default())?;
+    policy.validate_settings()?;
+    policy.validate_against_profiles()?;
+
+    let backend = desktop_session::connect().await?;
+    backend.health_check().await?;
+    if policy.settings.enforcement.restore_on_shutdown {
+        let recovered = backend.recover_orphaned_restrictions().await?;
+        if recovered > 0 {
+            info!(recovered, "restored restrictions left by a previous daemon");
+        }
+    }
+
+    let event_stream = backend.subscribe().await?;
+    let windows = backend.list_windows().await?;
+    let catalog = discover_applications(&windows);
+    let policy = prepare_policy(policy, &catalog)?;
+    let mut daemon = Daemon::new(backend, policy, policy_path, catalog)?;
+    daemon.timer = Timer::load(&daemon.timer_path)?;
+    daemon.settle_timer().await;
+    if daemon.timer.focusing() {
+        if let Err(error) = daemon.sync_focus().await {
+            warn!(%error, "could not fully reapply the running Focus timer");
+        }
+    }
+    daemon.publish_site_rules();
+    daemon.publish_status();
+
+    let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).await?;
+    let authority = listener.local_addr()?.to_string();
+    let dashboard_url = format!("http://{authority}/");
+    let (dashboard_requests, mut dashboard_rx) = mpsc::channel(DASHBOARD_QUEUE_CAPACITY);
+    let dashboard_state = DashboardHttpState::new(
+        dashboard_requests,
+        daemon.published_status.subscribe(),
+        daemon.published_policy.subscribe(),
+        daemon.published_site_rules.clone(),
+        authority,
+        uuid::Uuid::new_v4().simple().to_string(),
+    );
+    let (dashboard_shutdown, dashboard_shutdown_rx) = oneshot::channel();
+    let mut terminate =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .map_err(|error| Error::Backend(format!("failed to listen for SIGTERM: {error}")))?;
+    let ctrl_c = tokio::signal::ctrl_c();
+    tokio::pin!(ctrl_c);
+
+    let mut dashboard_task = tokio::spawn(async move {
+        if let Err(error) = dashboard_server::serve(listener, dashboard_state, async move {
+            let _ = dashboard_shutdown_rx.await;
+        })
+        .await
+        {
+            warn!(%error, "standalone dashboard server stopped unexpectedly");
+        }
+    });
+    let (events, mut event_rx) = mpsc::channel(EVENT_QUEUE_CAPACITY);
+    let event_task = tokio::spawn(desktop_session::supervise(event_stream, events));
+    let (evaluations, mut budget_rx) = mpsc::channel(1);
+    let budget_task = tokio::spawn(budget_monitor::monitor(
+        daemon.budget_rules.subscribe(),
+        evaluations,
+    ));
+    let (requests, mut request_rx) = mpsc::channel(CONTROL_QUEUE_CAPACITY);
+    let client_limit = Arc::new(Semaphore::new(MAX_CLIENT_TASKS));
+
+    info!(backend = daemon.controller.backend().name(), socket = %crate::ipc::server::socket_path().display(), dashboard = %dashboard_url, "daemon started");
+    loop {
+        let timer_wait = daemon.timer_wait();
+        tokio::select! {
+            _ = tokio::time::sleep(timer_wait.unwrap_or_default()), if timer_wait.is_some() => {
+                daemon.settle_timer().await;
+                if daemon.timer_dirty {
+                    daemon.persist_expiry();
+                }
+            },
+            accepted = bound.listener.accept() => match accepted {
+                Ok((stream, _)) => {
+                    let Ok(permit) = client_limit.clone().try_acquire_owned() else {
+                        warn!("too many active IPC clients; rejecting connection");
+                        continue;
+                    };
+                    let requests = requests.clone();
+                    let website_rules = daemon.published_site_rules.clone();
+                    tokio::spawn(async move {
+                        let _permit = permit;
+                        if let Err(error) = serve_connection_with_site_rules(stream, requests, website_rules).await {
+                            warn!(%error, "failed to serve local IPC client");
+                        }
+                    });
+                }
+                Err(error) => warn!(%error, "failed to accept local IPC client"),
+            },
+            Some(request) = request_rx.recv() => {
+                daemon.settle_timer().await;
+                let changes_status = matches!(
+                    request.request.command,
+                    Command::Block { .. } | Command::Unblock { .. } | Command::SetFocus { .. }
+                );
+                if handle_request(request, &mut daemon, &dashboard_url).await {
+                    break;
+                }
+                if changes_status {
+                    daemon.publish_status();
+                }
+            },
+            Some(operation) = dashboard_rx.recv() => {
+                daemon.settle_timer().await;
+                daemon.handle_dashboard(operation).await;
+            },
+            Some(event) = event_rx.recv() => {
+                daemon.settle_timer().await;
+                daemon.handle_desktop(event).await;
+            },
+            Some(evaluation) = budget_rx.recv() => {
+                daemon.settle_timer().await;
+                if let Err(error) = daemon.apply_budget(evaluation).await {
+                    warn!(%error, "could not update budget restrictions");
+                }
+            },
+            signal = &mut ctrl_c => {
+                if let Err(error) = signal {
+                    warn!(%error, "failed to listen for Ctrl-C");
+                }
+                break;
+            },
+            _ = terminate.recv() => break,
+        }
+    }
+
+    event_task.abort();
+    budget_task.abort();
+    drop(dashboard_rx);
+    let _ = dashboard_shutdown.send(());
+    match timeout(Duration::from_secs(3), &mut dashboard_task).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => warn!(%error, "standalone dashboard server did not stop cleanly"),
+        Err(_) => {
+            warn!("forcing dashboard server shutdown after timeout");
+            dashboard_task.abort();
+            let _ = dashboard_task.await;
+        }
+    }
+    if let Err(error) = daemon.controller.restore_on_shutdown().await {
+        warn!(%error, "failed to restore every window during shutdown");
+    }
+    drop(bound);
+    info!(
+        backend = daemon.controller.backend().name(),
+        "daemon stopped"
+    );
+    Ok(())
+}
+
+impl Daemon {
+    fn new(
+        backend: Arc<dyn DesktopBackend>,
+        policy: DashboardPolicy,
+        policy_path: PathBuf,
+        catalog: Vec<DiscoveredApplication>,
+    ) -> Result<Self> {
+        let enforcement = &policy.settings.enforcement;
+        let controller = EnforcementController::new(
+            backend,
+            matcher_for_policy(&policy, &catalog),
+            enforcement.strategy,
+            enforcement.restore_on_unblock,
+            enforcement.restore_on_shutdown,
+        );
+        let rules = BudgetRules::from_policy(0, &policy);
+        controller.set_budget_monitor_status(rules.enabled(), false)?;
+        let status = dashboard_status(&policy, &catalog, &controller, true, false, None)?;
+        Ok(Self {
+            controller,
+            timer: Timer::default(),
+            timer_path: Timer::path(),
+            timer_dirty: false,
+            manual_focus: false,
+            desktop_connected: true,
+            focus_error: None,
+            published_policy: watch::Sender::new(policy.clone()),
+            published_status: watch::Sender::new(status),
+            published_site_rules: watch::Sender::new(Vec::new()),
+            site_budget_blocked: BTreeSet::new(),
+            budget_rules: watch::Sender::new(rules),
+            policy,
+            policy_path,
+            catalog,
+        })
+    }
+
+    async fn handle_dashboard(&mut self, operation: DashboardOperation) {
+        match operation {
+            DashboardOperation::Timer { command, responder } => {
+                let result = self.timer_request(command).await;
+                let _ = responder.send(result.map_err(|error| error.to_string()));
+            }
+            DashboardOperation::SetPolicy {
+                policy,
+                retain_api_key,
+                responder,
+            } => {
+                let mut policy = *policy;
+                let next = &mut policy.settings.activitywatch;
+                let current = &self.policy.settings.activitywatch;
+                if retain_api_key && next.api_key.is_none() && next.base_url == current.base_url {
+                    next.api_key.clone_from(&current.api_key);
+                }
+                let result = self.save_policy(policy).await;
+                self.publish_status();
+                let _ = responder.send(result.map_err(|error| error.to_string()));
+            }
+            DashboardOperation::SetFocus { enabled, responder } => {
+                let result = self.set_focus(enabled).await;
+                let status = self.publish_status();
+                let _ = responder.send(result.map(|_| status).map_err(|error| error.to_string()));
+            }
+            DashboardOperation::RefreshApps { responder } => {
+                let result = async {
+                    let windows = self.controller.backend().list_windows().await?;
+                    self.refresh_catalog(discover_applications(&windows), windows)
+                        .await
+                }
+                .await;
+                let status = self.publish_status();
+                let _ = responder.send(result.map(|_| status).map_err(|error| error.to_string()));
+            }
+        }
+    }
+
+    async fn save_policy(&mut self, policy: DashboardPolicy) -> Result<DashboardPolicy> {
+        let next = prepare_policy(policy, &self.catalog)?;
+        let focus_enabled = self.manual_focus || self.timer.focusing();
+        if focus_enabled && !next.focus_apps.is_empty() {
+            self.controller.check_focus_capabilities()?;
+        }
+
+        // Closing a window cannot be rolled back if saving fails.
+        next.save_atomic(&self.policy_path)?;
+        self.policy = next;
+        self.site_budget_blocked
+            .retain(|host| self.policy.daily_site_limits.contains_key(host));
+        if self.policy.focus_apps.is_empty() && self.policy.focus_sites.is_empty() {
+            self.manual_focus = false;
+        }
+        self.controller
+            .replace_enforcement_settings(self.policy.settings.enforcement.clone())?;
+        self.remove_obsolete_reasons().await;
+        self.update_matcher()?;
+        if focus_enabled {
+            if let Err(error) = self.sync_focus().await {
+                warn!(%error, "saved policy, but could not fully apply active Focus rules");
+            }
+        }
+        self.publish_policy()?;
+        Ok(self.policy.clone())
+    }
+
+    async fn handle_desktop(&mut self, event: DesktopEvent) {
+        let result = match event {
+            DesktopEvent::Window(WindowEvent::BackendDisconnected) => {
+                self.desktop_connected = false;
+                self.controller
+                    .handle_event(WindowEvent::BackendDisconnected)
+                    .await
+            }
+            DesktopEvent::Window(event) => {
+                let refresh_catalog =
+                    matches!(&event, WindowEvent::Opened(_) | WindowEvent::Closed(_));
+                if let Err(error) = self.controller.handle_event(event).await {
+                    error!(%error, "desktop event enforcement failed");
+                }
+                if refresh_catalog {
+                    if let Err(error) = async {
+                        let windows = self.controller.backend().list_windows().await?;
+                        self.refresh_catalog(discover_applications(&windows), windows)
+                            .await
+                    }
+                    .await
+                    {
+                        warn!(%error, "could not refresh app running state after a window change");
+                    }
+                    self.publish_status();
+                }
+                return;
+            }
+            DesktopEvent::Reconnected { backend, windows } => {
+                async {
+                    self.controller.replace_backend(backend)?;
+                    self.desktop_connected = true;
+                    self.refresh_catalog(discover_applications(&windows), windows)
+                        .await
+                }
+                .await
+            }
+        };
+        if let Err(error) = result {
+            error!(%error, "could not update enforcement after desktop session change");
+        }
+        self.publish_status();
+    }
+
+    async fn refresh_catalog(
+        &mut self,
+        catalog: Vec<DiscoveredApplication>,
+        windows: Vec<Window>,
+    ) -> Result<()> {
+        self.catalog = catalog;
+        let policy_changed = sync_policy_aliases(&mut self.policy, &self.catalog);
+        if policy_changed {
+            self.remove_obsolete_reasons().await;
+        }
+        self.update_matcher()?;
+        let reconciliation = if self.manual_focus || self.timer.focusing() {
+            if self.policy.focus_apps.is_empty() && self.policy.focus_sites.is_empty() {
+                self.manual_focus = false;
+            }
+            let focus = self.sync_focus().await;
+            // Focus may have changed windows, so get a fresh tree for other restrictions.
+            let reconcile = self.controller.reconcile().await;
+            focus.and(reconcile).map(|_| ())
+        } else {
+            self.controller.reconcile_windows(windows).await
+        };
+        if policy_changed {
+            self.publish_policy()?;
+        }
+        reconciliation
+    }
+
+    fn update_matcher(&self) -> Result<()> {
+        self.controller
+            .replace_matcher(matcher_for_policy(&self.policy, &self.catalog))
+    }
+
+    async fn set_focus(&mut self, enabled: bool) -> Result<usize> {
+        if enabled {
+            if self.policy.focus_apps.is_empty() && self.policy.focus_sites.is_empty() {
+                return Err(Error::Config(
+                    "Focus mode has no applications or websites selected".into(),
+                ));
+            }
+            if !self.policy.focus_apps.is_empty() {
+                self.controller.check_focus_capabilities()?;
+            }
+        }
+        self.manual_focus = enabled;
+        let result = self.sync_focus().await;
+        self.publish_site_rules();
+        result
+    }
+
+    async fn sync_focus(&mut self) -> Result<usize> {
+        let result = self
+            .controller
+            .set_focus_targets(
+                self.manual_focus || self.timer.focusing(),
+                &self.policy.focus_apps,
+            )
+            .await;
+        self.focus_error = result.as_ref().err().map(ToString::to_string);
+        result
+    }
+
+    fn timer_wait(&self) -> Option<Duration> {
+        if self.timer_dirty {
+            return Some(Duration::from_secs(5));
+        }
+        self.timer.next_deadline_ms().map(|deadline| {
+            // Recheck the wall clock after suspend/resume and clock adjustments.
+            let ms = (deadline - chrono::Utc::now().timestamp_millis()).clamp(0, 1000);
+            Duration::from_millis(ms as u64)
+        })
+    }
+
+    fn persist_expiry(&mut self) {
+        match self.timer.save(&self.timer_path) {
+            Ok(()) => self.timer_dirty = false,
+            Err(error) => {
+                self.timer_dirty = true;
+                warn!(%error, "could not save timer completion");
+            }
+        }
+    }
+
+    async fn settle_timer(&mut self) {
+        let now = chrono::Utc::now().timestamp_millis();
+        let was_focusing = self.timer.focusing();
+        let completed = self.timer.expire(now);
+        let focus_mode_completed = self.timer.expire_focus_mode(now).is_some();
+        if completed.is_some() || focus_mode_completed {
+            self.persist_expiry();
+            if was_focusing != self.timer.focusing()
+                && let Err(error) = self.sync_focus().await
+            {
+                warn!(%error, "could not fully release completed Focus countdown");
+            }
+            if was_focusing != self.timer.focusing() {
+                self.publish_site_rules();
+            }
+            self.publish_status();
+            if let Some(mode) = completed {
+                notify_completion(mode);
+            }
+            if focus_mode_completed {
+                notify_focus_mode_completion();
+            }
+        }
+    }
+
+    async fn timer_request(&mut self, command: Option<TimerCommand>) -> Result<TimerView> {
+        self.settle_timer().await;
+        let now = chrono::Utc::now().timestamp_millis();
+        if let Some(command) = command {
+            let mut next = self.timer.clone();
+            next.apply(command, now)?;
+            let focus_changed = self.timer.focusing() != next.focusing();
+            if !self.timer.focus_mode_running() && next.focus_mode_running() {
+                if self.policy.focus_apps.is_empty() && self.policy.focus_sites.is_empty() {
+                    return Err(Error::Config(
+                        "Focus Mode has no applications or websites selected".into(),
+                    ));
+                }
+                if !self.policy.focus_apps.is_empty() {
+                    self.controller.check_focus_capabilities()?;
+                }
+            }
+            if focus_changed && next.focusing() && !self.policy.focus_apps.is_empty() {
+                self.controller.check_focus_capabilities()?;
+            }
+            // A close request cannot be reversed. Commit the timer before applying it.
+            next.save(&self.timer_path)?;
+            self.timer = next;
+            self.timer_dirty = false;
+            if focus_changed {
+                if let Err(error) = self.sync_focus().await {
+                    warn!(%error, "timer updated but Focus could not be fully applied");
+                }
+                self.publish_status();
+                self.publish_site_rules();
+            }
+        }
+        Ok(self.timer.view(now))
+    }
+
+    fn publish_policy(&self) -> Result<()> {
+        let revision = self.budget_rules.borrow().revision + 1;
+        let rules = BudgetRules::from_policy(revision, &self.policy);
+        self.controller
+            .set_budget_monitor_status(rules.enabled(), false)?;
+        self.published_policy.send_replace(self.policy.clone());
+        self.budget_rules.send_replace(rules);
+        self.publish_site_rules();
+        Ok(())
+    }
+
+    fn publish_site_rules(&self) {
+        self.published_site_rules.send_replace(effective_rules(
+            &self.policy,
+            self.manual_focus || self.timer.focusing(),
+            &self.site_budget_blocked,
+        ));
+    }
+
+    async fn remove_obsolete_reasons(&self) {
+        // Clear obsolete reasons before the new matcher can act on them.
+        let configured = self
+            .policy
+            .daily_limits
+            .keys()
+            .map(|app| app.trim().to_lowercase())
+            .collect::<BTreeSet<_>>();
+        if let Err(error) = self
+            .controller
+            .remove_unconfigured_rules(&self.policy.focus_apps, &configured)
+            .await
+        {
+            warn!(%error, "could not fully restore windows after removing restrictions");
+        }
+    }
+
+    async fn apply_budget(&mut self, evaluation: BudgetEvaluation) -> Result<()> {
+        // A result can already be queued when newer settings cancel its query.
+        if evaluation.revision != self.budget_rules.borrow().revision {
+            return Ok(());
+        }
+        let healthy = match evaluation.blocked {
+            Ok(apps) => match self
+                .controller
+                .replace_reason_apps(BlockReason::Budget, &apps)
+                .await
+            {
+                Ok(_) => evaluation.enabled,
+                Err(error) => {
+                    warn!(%error, "AW budget restrictions could not be fully applied");
+                    false
+                }
+            },
+            Err(error) => {
+                warn!(%error, "AW budget query failed; retaining known budget blocks");
+                false
+            }
+        };
+        match evaluation.blocked_sites {
+            Ok(blocked) => self.site_budget_blocked = blocked,
+            Err(error) if !self.policy.daily_site_limits.is_empty() => {
+                warn!(%error, "AW website budget query failed; retaining known website blocks");
+            }
+            Err(_) => self.site_budget_blocked.clear(),
+        }
+        self.publish_site_rules();
+        self.controller
+            .set_budget_monitor_status(evaluation.enabled, healthy)?;
+        self.publish_status();
+        Ok(())
+    }
+
+    fn publish_status(&self) -> DashboardStatus {
+        match dashboard_status(
+            &self.policy,
+            &self.catalog,
+            &self.controller,
+            self.desktop_connected,
+            self.manual_focus,
+            self.focus_error.clone(),
+        ) {
+            Ok(status) => {
+                self.published_status.send_replace(status.clone());
+                status
+            }
+            Err(error) => {
+                warn!(%error, "could not update dashboard status");
+                self.published_status.borrow().clone()
+            }
+        }
+    }
+}
+
+fn dashboard_status(
+    policy: &DashboardPolicy,
+    catalog: &[DiscoveredApplication],
+    controller: &EnforcementController,
+    connected: bool,
+    manual_focus_enabled: bool,
+    focus_error: Option<String>,
+) -> Result<DashboardStatus> {
+    let status = controller.policy_status()?;
+    let backend = controller.backend();
+    let caps = backend.capabilities();
+    let enforcement = &policy.settings.enforcement;
+    Ok(DashboardStatus {
+        version: DASHBOARD_SCHEMA_VERSION,
+        daemon_running: true,
+        backend: backend.name().into(),
+        backend_healthy: connected,
+        enforcement_available: connected
+            && caps.list_windows
+            && caps.window_events
+            && (caps.restore
+                || !(enforcement.restore_on_unblock || enforcement.restore_on_shutdown))
+            && resolve_strategy(enforcement.strategy, caps).is_ok(),
+        focus_enabled: status.focus_enabled,
+        manual_focus_enabled,
+        focus_error,
+        focus_apps: policy.focus_apps.iter().cloned().collect(),
+        app_profiles: dashboard_app_profiles(policy, catalog),
+        blocked_apps: controller.blocked_apps(),
+        budget_monitor_enabled: status.budget_monitor_enabled,
+        budget_monitor_healthy: status.budget_monitor_healthy,
+        budget_blocked: status.budget_blocked,
+        updated_at: DashboardStatus::timestamp_now(),
+    })
+}
+fn notify_completion(mode: TimerMode) {
+    let message = match mode {
+        TimerMode::Focus => "Your focus session is complete. Time for a break.",
+        TimerMode::ShortBreak | TimerMode::LongBreak => "Your break is complete. Ready to focus?",
+    };
+    tokio::task::spawn_blocking(move || {
+        match std::process::Command::new("notify-send")
+            .args(["--app-name=aw-limiter", "aw-limiter", message])
+            .status()
+        {
+            Ok(status) if status.success() => {}
+            Ok(status) => warn!(%status, "desktop timer notification failed"),
+            Err(error) => warn!(%error, "could not send desktop timer notification"),
+        }
+    });
+}
+
+fn notify_focus_mode_completion() {
+    tokio::task::spawn_blocking(|| {
+        match std::process::Command::new("notify-send")
+            .args([
+                "--app-name=aw-limiter",
+                "aw-limiter",
+                "Focus Mode ended. Your selected apps are available again.",
+            ])
+            .status()
+        {
+            Ok(status) if status.success() => {}
+            Ok(status) => warn!(%status, "Focus Mode notification failed"),
+            Err(error) => warn!(%error, "could not send Focus Mode notification"),
+        }
+    });
+}
+async fn handle_request(request: ServerRequest, daemon: &mut Daemon, dashboard_url: &str) -> bool {
+    let id = request.request.id;
+    let mut stop = false;
+    let controller = &daemon.controller;
+    let response = match request.request.command {
+        Command::Block { app } => controller
+            .block(&app)
+            .await
+            .map(|count| Reply::success(id, ReplyData::Restricted { count })),
+        Command::Unblock { app } => controller
+            .unblock(&app)
+            .await
+            .map(|count| Reply::success(id, ReplyData::Restored { count })),
+        Command::SetFocus { enabled } => daemon
+            .set_focus(enabled)
+            .await
+            .and_then(|_| policy_status_reply(id, &daemon.controller, &daemon.policy.focus_apps)),
+        Command::Blocked => Ok(Reply::success(
+            id,
+            ReplyData::Blocked {
+                applications: controller.blocked_apps(),
+            },
+        )),
+        Command::PolicyStatus => policy_status_reply(id, controller, &daemon.policy.focus_apps),
+        Command::DashboardUrl => Ok(Reply::success(
+            id,
+            ReplyData::DashboardUrl {
+                url: dashboard_url.to_owned(),
+            },
+        )),
+        Command::Status => {
+            let backend = controller.backend();
+            let healthy = daemon.desktop_connected && backend.health_check().await.is_ok();
+            Ok(Reply::success(
+                id,
+                ReplyData::Status {
+                    backend: backend.name().into(),
+                    healthy,
+                    capabilities: backend.capabilities(),
+                    blocked: controller.blocked_apps(),
+                },
+            ))
+        }
+        Command::SubscribeWebsiteRules => Err(Error::Protocol(
+            "website subscriptions are only accepted on streaming connections".into(),
+        )),
+        Command::Stop => {
+            stop = true;
+            Ok(Reply::success(id, ReplyData::Stopping))
+        }
+    };
+    let reply = response.unwrap_or_else(|error| Reply::failure(id, error.to_string()));
+    let _ = request.responder.send(reply);
+    stop
+}
+
+fn policy_status_reply(
+    id: u64,
+    controller: &EnforcementController,
+    focus_apps: &BTreeSet<String>,
+) -> Result<Reply> {
+    let status = controller.policy_status()?;
+    Ok(Reply::success(
+        id,
+        ReplyData::PolicyStatus {
+            focus_enabled: status.focus_enabled,
+            focus_apps: focus_apps.iter().cloned().collect(),
+            budget_monitor_enabled: status.budget_monitor_enabled,
+            budget_monitor_healthy: status.budget_monitor_healthy,
+            budget_blocked: status.budget_blocked,
+        },
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        dashboard::ManagedAppProfile,
+        desktop::{backends::mock::MockBackend, model::WindowId},
+    };
+
+    fn profile(policy: &mut DashboardPolicy, app: &str) {
+        policy.app_profiles.insert(
+            app.into(),
+            ManagedAppProfile {
+                name: app.into(),
+                aliases: vec![app.into()],
+            },
+        );
+    }
+
+    fn window(app: &str) -> Window {
+        Window {
+            id: WindowId::new(app),
+            app_id: Some(app.into()),
+            class: None,
+            instance: None,
+            desktop_app_id: None,
+            title: None,
+            pid: None,
+            workspace: None,
+            focused: false,
+            minimized: None,
+            scratchpad: false,
+            managed_hidden: false,
+            backend_tag: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn site_only_focus_publishes_and_releases_browser_rules() {
+        let directory = tempfile::tempdir().unwrap();
+        let backend = Arc::new(MockBackend::new(vec![]));
+        let mut policy = DashboardPolicy::default();
+        policy.focus_sites.insert("example.com".into());
+        let mut daemon = Daemon::new(
+            backend,
+            policy,
+            directory.path().join("policy.json"),
+            vec![],
+        )
+        .unwrap();
+
+        daemon.set_focus(true).await.unwrap();
+        assert_eq!(daemon.published_site_rules.borrow()[0].host, "example.com");
+        daemon.set_focus(false).await.unwrap();
+        assert!(daemon.published_site_rules.borrow().is_empty());
+    }
+
+    #[tokio::test]
+    async fn manual_and_timed_focus_release_independently() {
+        let directory = tempfile::tempdir().unwrap();
+        let backend = Arc::new(MockBackend::new(vec![window("editor")]));
+        let mut daemon = Daemon::new(
+            backend.clone(),
+            DashboardPolicy::default(),
+            directory.path().join("policy.json"),
+            vec![],
+        )
+        .unwrap();
+        daemon.timer_path = directory.path().join("timer.json");
+        daemon
+            .timer_request(Some(TimerCommand::Start {
+                mode: TimerMode::Focus,
+            }))
+            .await
+            .unwrap();
+        assert!(backend.close_requests().is_empty());
+        let mut policy = daemon.policy.clone();
+        profile(&mut policy, "editor");
+        policy.focus_apps.insert("editor".into());
+        daemon.save_policy(policy).await.unwrap();
+        assert_eq!(backend.close_requests().len(), 1);
+        assert!(daemon.publish_status().focus_enabled);
+        daemon.set_focus(true).await.unwrap();
+        daemon
+            .timer_request(Some(TimerCommand::Pause))
+            .await
+            .unwrap();
+        assert!(daemon.publish_status().focus_enabled);
+        daemon
+            .timer_request(Some(TimerCommand::Resume))
+            .await
+            .unwrap();
+        daemon.set_focus(false).await.unwrap();
+        assert!(daemon.publish_status().focus_enabled);
+        daemon.timer_request(Some(TimerCommand::End)).await.unwrap();
+        assert!(!daemon.publish_status().focus_enabled);
+        assert!(daemon.controller.blocked_apps().is_empty());
+        assert_eq!(backend.close_requests().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn focus_mode_timer_restricts_selected_apps_and_releases_on_end() {
+        let directory = tempfile::tempdir().unwrap();
+        let backend = Arc::new(MockBackend::new(vec![window("editor")]));
+        let mut policy = DashboardPolicy::default();
+        profile(&mut policy, "editor");
+        policy.focus_apps.insert("editor".into());
+        let mut daemon = Daemon::new(
+            backend.clone(),
+            policy,
+            directory.path().join("policy.json"),
+            vec![],
+        )
+        .unwrap();
+        daemon.timer_path = directory.path().join("timer.json");
+
+        daemon
+            .timer_request(Some(TimerCommand::StartFocusMode))
+            .await
+            .unwrap();
+        assert!(daemon.publish_status().focus_enabled);
+        assert_eq!(backend.close_requests().len(), 1);
+
+        daemon
+            .timer_request(Some(TimerCommand::PauseFocusMode))
+            .await
+            .unwrap();
+        assert!(!daemon.publish_status().focus_enabled);
+        daemon
+            .timer_request(Some(TimerCommand::ResumeFocusMode))
+            .await
+            .unwrap();
+        assert!(daemon.publish_status().focus_enabled);
+        daemon
+            .timer_request(Some(TimerCommand::EndFocusMode))
+            .await
+            .unwrap();
+        assert!(!daemon.publish_status().focus_enabled);
+        assert_eq!(backend.close_requests().len(), 2);
+
+        daemon
+            .timer_request(Some(TimerCommand::StartFocusMode))
+            .await
+            .unwrap();
+        assert!(daemon.publish_status().focus_enabled);
+        daemon
+            .timer_request(Some(TimerCommand::EndFocusMode))
+            .await
+            .unwrap();
+        assert!(!daemon.publish_status().focus_enabled);
+    }
+
+    #[tokio::test]
+    async fn ending_a_timed_focus_keeps_daily_limit_restrictions_active() {
+        let directory = tempfile::tempdir().unwrap();
+        let backend = Arc::new(MockBackend::new(vec![window("editor")]));
+        let mut policy = DashboardPolicy::default();
+        profile(&mut policy, "editor");
+        policy.focus_apps.insert("editor".into());
+        policy.daily_limits.insert("editor".into(), 3600);
+        let mut daemon = Daemon::new(
+            backend.clone(),
+            policy,
+            directory.path().join("policy.json"),
+            vec![],
+        )
+        .unwrap();
+        daemon.timer_path = directory.path().join("timer.json");
+        daemon
+            .controller
+            .replace_reason_apps(BlockReason::Budget, &BTreeSet::from(["editor".into()]))
+            .await
+            .unwrap();
+
+        daemon
+            .timer_request(Some(TimerCommand::Start {
+                mode: TimerMode::Focus,
+            }))
+            .await
+            .unwrap();
+        daemon.timer_request(Some(TimerCommand::End)).await.unwrap();
+
+        assert_eq!(daemon.controller.blocked_apps(), ["editor"]);
+        assert!(backend.list_windows().await.unwrap()[0].managed_hidden);
+    }
+
+    #[tokio::test]
+    async fn opening_and_closing_a_window_updates_the_running_app_indicator() {
+        let directory = tempfile::tempdir().unwrap();
+        let backend = Arc::new(MockBackend::new(vec![]));
+        let mut policy = DashboardPolicy::default();
+        profile(&mut policy, "editor");
+        let mut daemon = Daemon::new(
+            backend.clone(),
+            policy,
+            directory.path().join("policy.json"),
+            vec![],
+        )
+        .unwrap();
+        let editor = window("editor");
+
+        backend.replace_windows(vec![editor.clone()]);
+        daemon
+            .handle_desktop(DesktopEvent::Window(WindowEvent::Opened(editor.clone())))
+            .await;
+        assert!(
+            daemon
+                .published_status
+                .borrow()
+                .app_profiles
+                .iter()
+                .any(|app| app.key == "editor" && app.running)
+        );
+
+        backend.replace_windows(vec![]);
+        daemon
+            .handle_desktop(DesktopEvent::Window(WindowEvent::Closed(editor.id)))
+            .await;
+        assert!(
+            daemon
+                .published_status
+                .borrow()
+                .app_profiles
+                .iter()
+                .any(|app| app.key == "editor" && !app.running)
+        );
+    }
+
+    #[tokio::test]
+    async fn dashboard_key_edits_are_applied_to_the_current_server_only() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut daemon = Daemon::new(
+            Arc::new(MockBackend::new(vec![])),
+            DashboardPolicy::default(),
+            directory.path().join("policy.json"),
+            vec![],
+        )
+        .unwrap();
+        let original = "http://localhost:5600/";
+        let other = "http://localhost:5601/";
+        for (url, input, retain, expected) in [
+            (original, Some("first"), false, Some("first")),
+            (original, None, true, Some("first")),
+            (original, Some("replacement"), true, Some("replacement")),
+            (other, None, true, None),
+            (other, Some("new"), false, Some("new")),
+            (other, None, false, None),
+        ] {
+            let mut policy = daemon.policy.clone();
+            policy.settings.activitywatch.base_url = url.into();
+            policy.settings.activitywatch.api_key = input.map(String::from);
+            let (responder, result) = oneshot::channel();
+            daemon
+                .handle_dashboard(DashboardOperation::SetPolicy {
+                    policy: Box::new(policy),
+                    retain_api_key: retain,
+                    responder,
+                })
+                .await;
+            result.await.unwrap().unwrap();
+            assert_eq!(
+                daemon.policy.settings.activitywatch.api_key.as_deref(),
+                expected
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn stale_budget_result_cannot_reinstate_a_removed_block() {
+        let directory = tempfile::tempdir().unwrap();
+        let backend = Arc::new(MockBackend::new(vec![window("firefox")]));
+        let mut policy = DashboardPolicy::default();
+        profile(&mut policy, "firefox");
+        policy.daily_limits.insert("firefox".into(), 60);
+        let mut daemon = Daemon::new(
+            backend.clone(),
+            policy,
+            directory.path().join("policy.json"),
+            vec![],
+        )
+        .unwrap();
+        let initial_evaluation = || BudgetEvaluation {
+            revision: 0,
+            enabled: true,
+            blocked: Ok(BTreeSet::from(["firefox".into()])),
+            blocked_sites: Ok(BTreeSet::new()),
+        };
+        daemon.apply_budget(initial_evaluation()).await.unwrap();
+        assert!(backend.list_windows().await.unwrap()[0].managed_hidden);
+
+        daemon
+            .save_policy(DashboardPolicy::default())
+            .await
+            .unwrap();
+        daemon.apply_budget(initial_evaluation()).await.unwrap();
+        assert!(!backend.list_windows().await.unwrap()[0].managed_hidden);
+        assert!(daemon.controller.blocked_apps().is_empty());
+        assert!(
+            !daemon
+                .controller
+                .policy_status()
+                .unwrap()
+                .budget_monitor_enabled
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_policy_save_never_requests_a_new_focus_close() {
+        let directory = tempfile::tempdir().unwrap();
+        let backend = Arc::new(MockBackend::new(vec![window("editor")]));
+        let mut policy = DashboardPolicy::default();
+        profile(&mut policy, "firefox");
+        policy.focus_apps.insert("firefox".into());
+        let mut daemon = Daemon::new(
+            backend.clone(),
+            policy.clone(),
+            directory.path().into(),
+            vec![],
+        )
+        .unwrap();
+        daemon
+            .controller
+            .set_focus_enabled(true, &policy.focus_apps)
+            .await
+            .unwrap();
+
+        let mut next = policy.clone();
+        profile(&mut next, "editor");
+        next.focus_apps.insert("editor".into());
+        assert!(daemon.save_policy(next).await.is_err());
+        assert!(backend.close_requests().is_empty());
+        assert_eq!(daemon.policy, policy);
+        assert_eq!(daemon.controller.blocked_apps(), ["firefox"]);
+    }
+
+    #[tokio::test]
+    async fn refreshing_a_catalog_prunes_obsolete_rules_before_enforcing_new_identities() {
+        let directory = tempfile::tempdir().unwrap();
+        let backend = Arc::new(MockBackend::new(vec![]));
+        let mut policy = DashboardPolicy::default();
+        policy.settings.enforcement.restore_on_unblock = false;
+        profile(&mut policy, "editor");
+        policy.app_profiles.get_mut("editor").unwrap().aliases = vec!["shared".into()];
+        policy.daily_limits.insert("editor".into(), 60);
+        let mut daemon = Daemon::new(
+            backend.clone(),
+            policy,
+            directory.path().join("policy.json"),
+            vec![],
+        )
+        .unwrap();
+        daemon
+            .apply_budget(BudgetEvaluation {
+                revision: 0,
+                enabled: true,
+                blocked: Ok(BTreeSet::from(["editor".into()])),
+                blocked_sites: Ok(BTreeSet::new()),
+            })
+            .await
+            .unwrap();
+        let windows = vec![window("editor")];
+        backend.replace_windows(windows.clone());
+        let catalog = ["editor", "other"]
+            .into_iter()
+            .map(|app| DiscoveredApplication {
+                key: app.into(),
+                name: app.into(),
+                aliases: vec![app.into()],
+                icon_path: None,
+                installed: true,
+                running: app == "editor",
+                ambiguous: true,
+                ambiguous_aliases: vec!["shared".into()],
+            })
+            .collect();
+
+        daemon.refresh_catalog(catalog, windows).await.unwrap();
+
+        assert!(daemon.policy.daily_limits.is_empty());
+        assert!(daemon.controller.blocked_apps().is_empty());
+        assert!(!backend.list_windows().await.unwrap()[0].managed_hidden);
+    }
+}

@@ -1,0 +1,135 @@
+use aw_limiter::desktop::backends::i3_sway::{
+    MAX_IPC_FRAME, decode_header, encode_request, parse_tree, parse_window_event,
+};
+use aw_limiter::desktop::model::WindowEvent;
+use serde_json::json;
+
+#[test]
+fn rejects_bad_i3_magic() {
+    let error = decode_header(b"wrong!\0\0\0\0\0\0\0\0").expect_err("bad magic must fail");
+    assert!(error.to_string().contains("magic"));
+}
+
+#[test]
+fn rejects_oversized_ipc_frame() {
+    let mut header = b"i3-ipc".to_vec();
+    header.extend_from_slice(&((MAX_IPC_FRAME + 1) as u32).to_le_bytes());
+    header.extend_from_slice(&4_u32.to_le_bytes());
+
+    let error = decode_header(&header).expect_err("oversized frame must fail");
+    assert!(error.to_string().contains("size"));
+}
+
+#[test]
+fn request_header_uses_i3_wire_format() {
+    let request = encode_request(4, b"{}");
+
+    assert_eq!(&request[..6], b"i3-ipc");
+    assert_eq!(u32::from_le_bytes(request[6..10].try_into().unwrap()), 2);
+    assert_eq!(u32::from_le_bytes(request[10..14].try_into().unwrap()), 4);
+    assert_eq!(&request[14..], b"{}");
+}
+
+#[test]
+fn tree_parser_finds_tiled_and_floating_windows() {
+    let tree = json!({
+        "type": "root", "nodes": [{
+            "type": "output", "name": "HDMI-A-1", "nodes": [{
+                "type": "workspace", "name": "2:web", "nodes": [{
+                    "id": 11, "type": "con", "name": "Browser", "pid": 101,
+                    "focused": true, "app_id": "firefox", "nodes": [], "floating_nodes": [],
+                    "scratchpad_state": "none"
+                }], "floating_nodes": [{
+                    "id": 12, "type": "floating_con", "name": "Mail", "pid": 202,
+                    "focused": false, "window_properties": {"class": "Mail", "instance": "mail"},
+                    "nodes": [], "floating_nodes": [], "scratchpad_state": "none"
+                }]
+            }]
+        }]
+    });
+
+    let windows = parse_tree(&tree, "session-a", "i3").expect("tree should parse");
+
+    assert_eq!(windows.len(), 2);
+    assert_eq!(windows[0].id.as_str(), "i3:session-a:11");
+    assert_eq!(windows[0].app_id.as_deref(), Some("firefox"));
+    assert_eq!(windows[0].workspace.as_deref(), Some("2:web"));
+    assert!(windows[0].focused);
+    assert_eq!(windows[1].class.as_deref(), Some("Mail"));
+    assert_eq!(windows[1].instance.as_deref(), Some("mail"));
+}
+
+#[test]
+fn tree_parser_preserves_user_scratchpad_state() {
+    let tree = json!({
+        "type": "root", "nodes": [{
+            "type": "workspace", "name": "__i3_scratch", "nodes": [{
+                "id": 55, "type": "con", "name": "Terminal", "app_id": "terminal",
+                "nodes": [], "floating_nodes": [], "scratchpad_state": "changed"
+            }], "floating_nodes": []
+        }]
+    });
+
+    let windows = parse_tree(&tree, "session-b", "i3").expect("tree should parse");
+
+    assert_eq!(windows.len(), 1);
+    assert!(windows[0].scratchpad);
+}
+
+#[test]
+fn tree_parser_recognizes_aw_limiter_scratchpad_and_original_workspace() {
+    let tree = json!({
+        "type": "root", "nodes": [{
+            "type": "workspace", "name": "__i3_scratch", "nodes": [{
+                "id": 56, "type": "con", "name": "Browser", "app_id": "firefox", "pid": 303,
+                "nodes": [], "floating_nodes": [], "scratchpad_state": "changed",
+                "marks": ["aw-limiter:9a51039b-51b6-4e56-a221-81b7b7f5ebc3:56:74657374"]
+            }], "floating_nodes": []
+        }]
+    });
+
+    let windows = parse_tree(&tree, "session-new", "i3").expect("tree should parse");
+
+    assert!(windows[0].managed_hidden);
+    assert_eq!(windows[0].workspace.as_deref(), Some("test"));
+}
+
+#[test]
+fn tree_parser_does_not_claim_user_mark_with_aw_limiter_prefix() {
+    let tree = json!({
+        "type": "root", "nodes": [{
+            "type": "workspace", "name": "__i3_scratch", "nodes": [{
+                "id": 57, "type": "con", "name": "Terminal", "app_id": "terminal",
+                "nodes": [], "floating_nodes": [], "scratchpad_state": "changed",
+                "marks": ["aw-limiter:user-created:57:74657374"]
+            }], "floating_nodes": []
+        }]
+    });
+
+    let windows = parse_tree(&tree, "session-new", "i3").expect("tree should parse");
+
+    assert!(windows[0].scratchpad);
+    assert!(!windows[0].managed_hidden);
+    assert!(windows[0].backend_tag.is_none());
+}
+
+#[test]
+fn event_parser_normalizes_focus_and_close() {
+    let focus = json!({
+        "change": "focus",
+        "container": {"id": 77, "type": "con", "name": "Browser", "app_id": "firefox", "nodes": [], "floating_nodes": []}
+    });
+    let close = json!({
+        "change": "close",
+        "container": {"id": 77, "type": "con", "name": "Browser", "app_id": "firefox", "nodes": [], "floating_nodes": []}
+    });
+
+    assert!(matches!(
+        parse_window_event(&focus, "s", "i3"),
+        Some(WindowEvent::FocusChanged(Some(_)))
+    ));
+    assert!(matches!(
+        parse_window_event(&close, "s", "i3"),
+        Some(WindowEvent::Closed(_))
+    ));
+}

@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#121214">
+    <title>Focus · aw-limiter</title>
+    <link rel="stylesheet" href="/styles.css">
+    <link rel="stylesheet" href="/pages.css">
+  </head>
+  <body>
+    <svg class="symbol-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs>
+      <symbol id="i-mark" viewBox="0 0 32 32"><path d="M6 22 13 9h5l-7 13zM16 22l6-11 4 7-2 4z" fill="currentColor" stroke="none"/></symbol>
+      <symbol id="i-focus" viewBox="0 0 24 24"><circle cx="12" cy="14" r="8"/><path d="M12 14l3-3M9 2h6m-3 0v4m7 1 1-1"/></symbol>
+      <symbol id="i-shield" viewBox="0 0 24 24"><path d="m12 3 8 3v5c0 4.5-3.1 7.8-8 10-4.9-2.2-8-5.5-8-10V6z"/><path d="m9 12 2 2 4-4"/></symbol>
+      <symbol id="i-activity" viewBox="0 0 24 24"><path d="M4 20h16M6 16v-4m6 4V4m6 12V8"/></symbol>
+      <symbol id="i-settings" viewBox="0 0 24 24"><path d="m10 3-.8 2.4-2 .9-2.4-.5-2 3.4 1.7 1.9v2l-1.7 1.9 2 3.4 2.4-.5 2 .9.8 2.2h4l.8-2.2 2-.9 2.4.5 2-3.4-1.7-1.9v-2l1.7-1.9-2-3.4-2.4.5-2-.9L14 3z"/><circle cx="12" cy="12" r="3"/></symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 11h18"/></symbol>
+      <symbol id="i-play" viewBox="0 0 24 24"><path d="m7 4 13 8-13 8z" fill="currentColor" stroke="none"/></symbol>
+      <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14m8-14v14" stroke-width="3.5"/></symbol>
+      <symbol id="i-reset" viewBox="0 0 24 24"><path d="M3 5v5h5M4 10a8 8 0 1 1 1 8"/></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m8 12 2.7 2.7 5.3-5.4"/></symbol>
+      <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3 2"/></symbol>
+      <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4 12h15m-5-5 5 5-5 5"/></symbol>
+      <symbol id="i-cup" viewBox="0 0 24 24"><path d="M4 9h13v5a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5zm13 1h2a2.5 2.5 0 0 1 0 5h-2M3 21h16M7 3v3m5-3v3"/></symbol>
+    </defs></svg>
+    <a class="skip-link" href="#workspace">Skip to content</a>
+    <div class="app-shell">
+      <aside class="sidebar">
+        <a href="#focus" class="brand" aria-label="aw-limiter home"><span class="brand-mark"><svg aria-hidden="true"><use href="#i-mark"/></svg></span><span>aw-limiter</span></a>
+        <nav class="navigation" aria-label="Main navigation">
+          <a data-route="focus" href="#focus" aria-current="page"><svg class="icon"><use href="#i-focus"/></svg><span>Focus</span></a>
+          <a data-route="distractions" href="#distractions"><svg class="icon"><use href="#i-shield"/></svg><span>Distractions</span></a>
+          <a data-route="activity" href="#activity"><svg class="icon"><use href="#i-activity"/></svg><span>Activity</span></a>
+          <a data-route="settings" href="#settings"><svg class="icon"><use href="#i-settings"/></svg><span>Settings</span></a>
+        </nav>
+        <div class="connection"><span id="daemon-dot" class="connection-dot"></span><span id="daemon-status">Connecting…</span></div>
+      </aside>
+      <main id="workspace" class="workspace" tabindex="-1">
+        <div class="workspace-inner">
+          <p id="connection-error" class="notice" role="alert" hidden></p>
+          <section id="focus" class="view" aria-labelledby="focus-title">
+            <header class="view-heading"><h1 id="focus-title">Focus</h1><span class="view-date"><svg class="icon"><use href="#i-calendar"/></svg><time class="today-date"></time></span></header>
+            <div class="timer-card">
+              <div class="timer-main">
+                <div class="timer-view-picker" role="group" aria-label="Timer type">
+                  <button type="button" data-timer-view="pomodoro" aria-pressed="true">Pomodoro</button><button type="button" data-timer-view="focus_mode" aria-pressed="false">Focus Mode</button>
+                </div>
+                <div class="mode-picker" id="pomodoro-mode-picker" role="group" aria-label="Pomodoro mode">
+                  <button type="button" data-mode="focus" aria-pressed="true" disabled>Focus</button><button type="button" data-mode="short_break" aria-pressed="false" disabled>Short break</button><button type="button" data-mode="long_break" aria-pressed="false" disabled>Long break</button>
+                </div>
+                <div class="timer-dial">
+                  <svg class="dial-face" viewBox="0 0 300 300" aria-hidden="true">
+                    <circle class="dial-track" cx="150" cy="150" r="139"/>
+                    <circle id="timer-progress" class="dial-progress" cx="150" cy="150" r="139" pathLength="100" stroke-dasharray="100 100" transform="rotate(-90 150 150)"/>
+                    <circle class="dial-ticks" cx="150" cy="150" r="126" pathLength="120" stroke-dasharray="0.24 1.76"/>
+                  </svg>
+                  <div class="dial-content"><svg class="dial-icon icon" aria-hidden="true"><use id="dial-glyph" href="#i-focus"/></svg><span id="countdown" role="timer" aria-label="Time remaining">--:--</span><span id="timer-phase" role="status">Loading timer…</span></div>
+                </div>
+                <div class="timer-actions">
+                  <button class="timer-primary" id="timer-primary" type="button" disabled><svg class="icon" aria-hidden="true"><use id="primary-glyph" href="#i-play"/></svg><span id="primary-label">Start focus</span></button>
+                  <button class="timer-reset" id="timer-reset" type="button" aria-label="Reset timer" title="Reset timer" disabled><svg class="icon" aria-hidden="true"><use href="#i-reset"/></svg></button>
+                  <button class="end-session" id="timer-end" type="button" hidden>End session</button>
+                </div>
+                <p id="timer-error" class="inline-error" role="alert" hidden></p>
+              </div>
+              <div class="timer-footer"><span class="footer-title">Today</span><span class="footer-stat"><svg class="icon"><use href="#i-clock"/></svg><strong id="focus-today">—</strong> focused</span><span class="footer-stat"><svg class="icon"><use href="#i-check"/></svg><span id="sessions-today">— sessions</span></span></div>
+            </div>
+            <div class="distraction-summary"><span class="summary-symbol"><svg class="icon"><use href="#i-shield"/></svg></span><div class="summary-copy"><h2>Distractions</h2><p id="selected-summary">Loading selected apps…</p></div><button id="manage-distractions" class="manage-link" type="button">Manage <svg class="icon"><use href="#i-arrow"/></svg></button></div>
+          </section>
+          <section id="distractions" class="view" hidden aria-label="Distractions"></section>
+          <section id="activity" class="view" hidden aria-labelledby="activity-title">
+            <header class="view-heading"><h1 id="activity-title">Activity</h1><span class="view-date"><svg class="icon"><use href="#i-calendar"/></svg><time class="today-date"></time></span></header>
+            <div class="activity-stats"><div class="stat-box"><span><svg class="icon"><use href="#i-clock"/></svg>Focus time today</span><strong id="activity-time">—</strong></div><div class="stat-box"><span><svg class="icon"><use href="#i-check"/></svg>Sessions completed today</span><strong id="activity-completed">—</strong></div></div>
+            <section class="activity-card"><div class="card-head"><h2>Weekly focus</h2><span id="weekly-total" class="secondary"></span></div><div id="week-chart" class="week-chart" aria-label="Focus time by day"></div><p id="week-empty" class="chart-note" hidden>Your completed focus time will appear here.</p></section>
+            <section class="activity-card"><div class="card-head"><h2>App usage today</h2><button id="refresh-usage" class="small-button" type="button">Refresh</button></div><div id="usage-list" aria-live="polite">Loading usage…</div></section>
+            <section class="activity-card"><div class="card-head"><h2>Currently restricted</h2></div><div id="restricted-apps" class="restricted-apps"></div></section>
+          </section>
+          <section id="settings" class="view" hidden aria-label="Settings"></section>
+        </div>
+      </main>
+    </div>
+    <script type="module" src="/dashboard.mjs"></script>
+  </body>
+</html>

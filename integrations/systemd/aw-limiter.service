@@ -1,0 +1,13 @@
+[Unit]
+Description=aw-limiter desktop application limiter
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/aw-limiter daemon
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "aw-limiter Website Focus",
+  "version": "0.1.0",
+  "description": "Applies website restrictions configured in aw-limiter.",
+  "permissions": ["alarms", "declarativeNetRequest", "nativeMessaging"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "service-worker.js" },
+  "web_accessible_resources": [{ "resources": ["blocked.html", "blocked.css"], "matches": ["<all_urls>"] }]
+}

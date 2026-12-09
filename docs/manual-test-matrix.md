@@ -1,0 +1,39 @@
+# Manual desktop test matrix
+
+Backends are not considered runtime-tested until the command paths below are exercised in the named desktop session. Build or unit-test success alone is not runtime verification.
+
+| Desktop/session | Detection | List/focus/events | Restrict/restore | Current status |
+|---|---:|---:|---:|---|
+| i3 on X11 | Passed | Passed | Partial | Release binary detected i3, listed windows, found focus, and started event stream. Focus sent `WM_DELETE_WINDOW` to a disposable xmessage window, which exited. Manual block moved a uniquely identified xterm to the scratchpad, and unblock returned it to its original workspace. A save-confirmation case remains untested. |
+| Sway on Wayland | Pending | Pending | Pending | Adapter implemented and compiled; live session test required, including native Wayland and XWayland close requests |
+| Generic X11 (XFCE/Cinnamon/MATE/Openbox) | — | — | — | Adapter not implemented |
+| KDE Plasma 6 on Wayland | — | — | — | KWin bridge not implemented |
+| KDE Plasma on X11 | — | — | — | KWin/X11 path not implemented |
+| GNOME on Wayland | — | — | — | Shell extension not implemented |
+| GNOME on X11 | — | — | — | Generic X11 backend not implemented |
+| Hyprland on Wayland | — | — | — | Native socket adapter not implemented |
+
+For each implemented desktop, verify: `desktop detect --json`, windows and focused output, live event delivery, Focus close requests (including a save-confirmation case), manual/budget hide of a configured harmless test application, restricting a newly opened window, unblocking/restoration, daemon shutdown restoration, compositor disconnect/reconnect, and a user-owned scratchpad window remaining untouched. The i3/X11 close request was runtime-tested with a disposable xmessage window; other close cases remain pending.
+
+## Standalone aw-limiter dashboard
+
+| Check | Status | Notes |
+|---|---|---|
+| Versioned policy schema and persistence | Passed | Rust tests cover default seeding, atomic save/reload, owner-only file mode, malformed JSON, unknown apps, invalid versions, and zero limits |
+| HTTP routes and static assets | Passed | Axum router tests verify page/module assets and authorized policy writes wait for daemon acknowledgement |
+| Host, Origin, and cookie checks | Passed | Tests reject foreign origins/hosts and absent or incorrect session cookies |
+| Browser policy helpers | Passed | Node tests cover profile normalization, manually added sites with empty history, subdomain usage totals, and minute-to-second conversion |
+| Dashboard against a live daemon | Passed (HTTP) | i3 daemon served the page/assets; authenticated policy save, cross-origin rejection, Focus on/off via dashboard and CLI, AW health refresh, and unchanged AW settings were verified. Visual browser inspection is pending because browser access was unavailable in this environment. |
+
+## Brave website enforcement
+
+| Check | Status | Notes |
+|---|---|---|
+| MV3 extension manifest and service worker | Implemented, not runtime-verified | Applies top-level session DNR redirects with all-site host permission, clears rules on native-host disconnect, and retries with persistent alarm backoff |
+| Native Messaging host and per-user Brave registration | Implemented, compiled | User runs `aw-limiter browser install EXTENSION_ID`; live Brave launch/handshake still needs verification |
+| Focus website rules from dashboard to browser | Unit-tested, not runtime-verified | Rust tests cover focus/daily rule composition and streaming updates; real Brave block and unblock should be tested |
+| ActivityWatch Brave site time and daily limit | Implemented, not live-verified | Prefers a local Brave watcher bucket, falls back to the generic Chromium bucket, and intersects browser events with foreground Brave and non-AFK periods; the local ActivityWatch server could not be contacted from the restricted test environment |
+
+## ActivityWatch policy checks
+
+The current localhost ActivityWatch metadata, AFK-filtered active-usage query, daemon budget-monitor health, and doctor output have been runtime-verified with a synthetic app alias. Before calling threshold enforcement runtime-verified, configure a harmless real application alias and a low daily limit, then confirm the daemon blocks it at the threshold, excludes AFK periods, retains a known block during an AW outage, and updates after the next local-day rollover. This full policy flow has unit coverage but has not been exercised against a real application window.

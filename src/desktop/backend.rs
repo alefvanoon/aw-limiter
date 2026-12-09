@@ -1,0 +1,64 @@
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tokio::sync::mpsc;
+
+use crate::{
+    desktop::{
+        capabilities::Capabilities,
+        model::{Window, WindowEvent, WindowId},
+    },
+    error::Result,
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RestrictionStrategy {
+    Auto,
+    Hide,
+    Minimize,
+}
+
+impl RestrictionStrategy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Hide => "hide",
+            Self::Minimize => "minimize",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RestrictionReceipt {
+    pub window_id: WindowId,
+    pub strategy: RestrictionStrategy,
+    #[serde(default)]
+    pub backend_data: Value,
+}
+
+pub type WindowEventStream = mpsc::Receiver<WindowEvent>;
+
+#[async_trait]
+pub trait DesktopBackend: Send + Sync {
+    fn name(&self) -> &'static str;
+    fn capabilities(&self) -> Capabilities;
+
+    async fn health_check(&self) -> Result<()>;
+    async fn list_windows(&self) -> Result<Vec<Window>>;
+    async fn focused_window(&self) -> Result<Option<Window>>;
+    async fn subscribe(&self) -> Result<WindowEventStream>;
+    async fn restrict_window(
+        &self,
+        id: &WindowId,
+        strategy: RestrictionStrategy,
+    ) -> Result<RestrictionReceipt>;
+    /// Send the window manager's normal close request. This is intentionally
+    /// separate from reversible hide/minimize restrictions.
+    async fn request_close_window(&self, id: &WindowId) -> Result<()>;
+    async fn restore_window(&self, receipt: &RestrictionReceipt) -> Result<()>;
+
+    /// Restore only restrictions that the backend can positively identify as
+    /// owned by aw-limiter and left behind by a previous daemon process.
+    async fn recover_orphaned_restrictions(&self) -> Result<usize>;
+}

@@ -1,0 +1,32 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { clockText, timerRemaining, usageRows } from './dashboard.mjs';
+
+test('running timer follows its daemon deadline and clamps at zero', () => {
+  const timer = { phase: 'running', deadline_ms: 10_000, remaining_ms: 9_000, duration_ms: 10_000 };
+  assert.equal(timerRemaining(timer, 4_250), 5_750);
+  assert.equal(timerRemaining(timer, 12_000), 0);
+});
+
+test('paused timer holds its persisted remaining time', () => {
+  const timer = { phase: 'paused', deadline_ms: null, remaining_ms: 25_250, duration_ms: 60_000 };
+  assert.equal(timerRemaining(timer, 90_000), 25_250);
+});
+
+test('timer display rounds up to a readable second', () => {
+  assert.equal(clockText(60_001), '01:01');
+  assert.equal(clockText(999), '00:01');
+  assert.equal(clockText(0), '00:00');
+});
+
+test('ActivityWatch application aliases map to selected profiles and limits', () => {
+  const rows = usageRows(
+    [{ app: 'org.mozilla.firefox', seconds: 900 }, { app: 'Unknown', seconds: 125 }],
+    [{ key: 'firefox', name: 'Firefox', aliases: ['org.mozilla.firefox'] }],
+    { firefox: 1800 },
+  );
+  assert.deepEqual(rows, [
+    { key: 'firefox', name: 'Firefox', seconds: 900, limit: 1800 },
+    { key: undefined, name: 'Unknown', seconds: 125, limit: null },
+  ]);
+});
