@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { clockText, timerRemaining, usageRows } from './dashboard.mjs';
+import { clockText, focusStartConflict, timerRemaining, usageRows } from './dashboard.mjs';
 
 test('running timer follows its daemon deadline and clamps at zero', () => {
   const timer = { phase: 'running', deadline_ms: 10_000, remaining_ms: 9_000, duration_ms: 10_000 };
@@ -11,6 +11,25 @@ test('running timer follows its daemon deadline and clamps at zero', () => {
 test('paused timer holds its persisted remaining time', () => {
   const timer = { phase: 'paused', deadline_ms: null, remaining_ms: 25_250, duration_ms: 60_000 };
   assert.equal(timerRemaining(timer, 90_000), 25_250);
+});
+
+test('focus timer views prevent starting overlapping focus sessions', () => {
+  const timer = {
+    mode: 'focus',
+    phase: 'paused',
+    focus_mode: { phase: 'idle' },
+  };
+  assert.match(focusStartConflict(timer, 'focus_mode'), /End the Pomodoro session/);
+  assert.equal(focusStartConflict(timer, 'pomodoro'), '');
+
+  timer.phase = 'idle';
+  timer.focus_mode.phase = 'paused';
+  assert.match(focusStartConflict(timer, 'pomodoro'), /End Focus Mode/);
+  assert.equal(focusStartConflict(timer, 'focus_mode'), '');
+
+  timer.mode = 'short_break';
+  timer.phase = 'idle';
+  assert.equal(focusStartConflict(timer, 'pomodoro'), '');
 });
 
 test('timer display rounds up to a readable second', () => {

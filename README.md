@@ -209,7 +209,7 @@ An environment is marked runtime-tested only after being exercised in that deskt
 | i3 / X11 | Implemented | Runtime-verified: window listing, focus, events, scratchpad hide and restore for tiled and floating windows |
 | Sway / Wayland | Implemented using i3-compatible IPC | Runtime verification pending |
 | Generic X11 (XFCE, Cinnamon, MATE, Openbox) | Implemented with EWMH discovery/events and ICCCM minimize/restore where supported | Compiled and unit-tested; live window-manager test pending |
-| KDE Plasma 6 (Wayland/X11) | KWin script and session D-Bus bridge implemented; compiled and protocol-tested | Runtime verification pending; install the KWin script described in [`docs/install.md`](docs/install.md) |
+| KDE Plasma 6 (Wayland/X11) | KWin script and session D-Bus bridge implemented; compiled and protocol-tested | Script-reload ownership recovery has Rust and script-level regression tests; Plasma runtime verification is pending. Install the KWin script described in [`docs/install.md`](docs/install.md) |
 | GNOME (Wayland/X11) | Source prototype and session D-Bus adapter; Rust protocol tests and JavaScript syntax check | Runtime verification pending; no installable extension or supported Shell major is shipped |
 | Hyprland | Native command/event socket adapter implemented; compiled and protocol-tested | Runtime verification pending |
 | Brave website enforcement | MV3 extension and native host implemented | Focus block, unblock, daemon-disconnect cleanup, and a live ActivityWatch daily-limit redirect smoke-tested with isolated profiles; ordinary sandboxed Brave startup remains unverified |

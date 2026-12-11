@@ -5,7 +5,7 @@
 //! versioned registration, event delivery, command polling, and acknowledgments.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -59,6 +59,7 @@ struct BridgeState {
     last_sequence: u64,
     windows: HashMap<String, Window>,
     owner_tokens: HashMap<String, String>,
+    adoption_required: HashSet<String>,
     last_seen: Option<Instant>,
     disconnected: bool,
     awaiting_command: Option<String>,
@@ -74,6 +75,7 @@ impl BridgeState {
             last_sequence: 0,
             windows: HashMap::new(),
             owner_tokens: HashMap::new(),
+            adoption_required: HashSet::new(),
             last_seen: None,
             disconnected: false,
             awaiting_command: None,
@@ -151,6 +153,7 @@ enum ScriptEvent {
 #[serde(tag = "action", rename_all = "snake_case")]
 enum CommandAction {
     Minimize { owner_token: String },
+    Adopt { owner_token: String },
     Restore { owner_token: String },
     Close,
 }
@@ -251,6 +254,8 @@ struct ReceiptData {
     session_id: String,
     owner_token: String,
     changed: bool,
+    #[serde(default)]
+    adoption_required: bool,
     identity: IdentityDto,
 }
 
@@ -444,11 +449,10 @@ impl KdeBackend {
             .await?;
         ensure_command_success(&result)?;
         if !result.changed {
-            self.state
-                .lock()
-                .await
-                .owner_tokens
-                .remove(&internal_id_from_window_id(&window.id, session)?);
+            let mut state = self.state.lock().await;
+            let internal_id = internal_id_from_window_id(&window.id, session)?;
+            state.owner_tokens.remove(&internal_id);
+            state.adoption_required.remove(&internal_id);
         }
         Ok(RestrictionReceipt {
             window_id: window.id.clone(),
@@ -506,7 +510,9 @@ impl KdeBackend {
             )
             .await?;
         ensure_command_success(&result)?;
-        self.state.lock().await.owner_tokens.remove(&internal_id);
+        let mut state = self.state.lock().await;
+        state.owner_tokens.remove(&internal_id);
+        state.adoption_required.remove(&internal_id);
         Ok(())
     }
 }
@@ -644,6 +650,7 @@ impl DesktopBackend for KdeBackend {
                             "session_id": session.clone(),
                             "owner_token": owner_token,
                             "changed": true,
+                            "adoption_required": state.adoption_required.contains(&internal_id),
                             "identity": IdentityDto::from_window(window),
                         }),
                     })
@@ -652,6 +659,26 @@ impl DesktopBackend for KdeBackend {
         };
         let mut restored = 0;
         for receipt in receipts {
+            let data: ReceiptData =
+                serde_json::from_value(receipt.backend_data.clone()).map_err(|error| {
+                    Error::Backend(format!("invalid KWin recovery receipt: {error}"))
+                })?;
+            let (session, window) = self.lookup_window(&receipt.window_id).await?;
+            if !IdentityDto::from_window(&window).matches(&data.identity) {
+                return Err(Error::WindowGone(receipt.window_id.to_string()));
+            }
+            if data.adoption_required {
+                let adopted = self
+                    .issue_command(
+                        &window,
+                        &session,
+                        CommandAction::Adopt {
+                            owner_token: data.owner_token,
+                        },
+                    )
+                    .await?;
+                ensure_command_success(&adopted)?;
+            }
             self.restore_receipt(&receipt).await?;
             restored += 1;
         }
@@ -687,10 +714,12 @@ impl BridgeInterface {
         {
             return status_json("error", "registration version/session/sequence mismatch");
         }
-        let windows = match snapshot_windows(&session_id, &snapshot.windows) {
+        let mut windows = match snapshot_windows(&session_id, &snapshot.windows) {
             Ok(windows) => windows,
             Err(error) => return status_json("error", &error),
         };
+        let mut owner_tokens = snapshot_owner_tokens(&snapshot.windows);
+        let mut adoption_required = HashSet::new();
         let notifier;
         let send_reconnected;
         {
@@ -706,7 +735,12 @@ impl BridgeInterface {
                     });
                 }
                 state.awaiting_command = None;
-                state.owner_tokens.clear();
+                (owner_tokens, adoption_required) = rebind_script_ownership(
+                    &state.windows,
+                    &state.owner_tokens,
+                    &mut windows,
+                    owner_tokens,
+                );
                 state.disconnected = true;
             }
             send_reconnected = state.disconnected || state.script_session_id.is_none();
@@ -723,7 +757,8 @@ impl BridgeInterface {
             state.script_session_id = Some(session_id.clone());
             state.last_sequence = snapshot.sequence;
             state.windows = windows;
-            state.owner_tokens = snapshot_owner_tokens(&snapshot.windows);
+            state.owner_tokens = owner_tokens;
+            state.adoption_required = adoption_required;
             state.last_seen = Some(Instant::now());
             state.disconnected = false;
             notifier = Arc::clone(&state.registered);
@@ -772,12 +807,15 @@ impl BridgeInterface {
         state.last_seen = Some(Instant::now());
         if let Some(internal_id) = applied.closed_internal_id {
             state.owner_tokens.remove(&internal_id);
+            state.adoption_required.remove(&internal_id);
         }
         if let Some((internal_id, owner_token)) = applied.ownership_update {
             if let Some(owner_token) = owner_token {
-                state.owner_tokens.insert(internal_id, owner_token);
+                state.owner_tokens.insert(internal_id.clone(), owner_token);
+                state.adoption_required.remove(&internal_id);
             } else {
                 state.owner_tokens.remove(&internal_id);
+                state.adoption_required.remove(&internal_id);
             }
         }
         status_json("ok", "event applied")
@@ -962,6 +1000,36 @@ fn snapshot_owner_tokens(dtos: &[WindowDto]) -> HashMap<String, String> {
         .collect()
 }
 
+fn rebind_script_ownership(
+    old_windows: &HashMap<String, Window>,
+    old_owner_tokens: &HashMap<String, String>,
+    new_windows: &mut HashMap<String, Window>,
+    mut new_owner_tokens: HashMap<String, String>,
+) -> (HashMap<String, String>, HashSet<String>) {
+    let mut adoption_required = HashSet::new();
+    for (internal_id, owner_token) in old_owner_tokens {
+        if new_owner_tokens.contains_key(internal_id) || !valid_request_id(owner_token) {
+            continue;
+        }
+        let Some(old_window) = old_windows.get(internal_id) else {
+            continue;
+        };
+        let Some(new_window) = new_windows.get_mut(internal_id) else {
+            continue;
+        };
+        if old_window.managed_hidden
+            && old_window.minimized == Some(true)
+            && new_window.minimized == Some(true)
+            && old_window.same_application_identity(new_window)
+        {
+            new_window.managed_hidden = true;
+            new_owner_tokens.insert(internal_id.clone(), owner_token.clone());
+            adoption_required.insert(internal_id.clone());
+        }
+    }
+    (new_owner_tokens, adoption_required)
+}
+
 fn dto_owner_update(dto: &WindowDto) -> std::result::Result<(String, Option<String>), String> {
     validate_internal_id(&dto.internal_id)?;
     let owner_token = if dto.managed_hidden
@@ -1138,6 +1206,69 @@ mod tests {
         assert_eq!(window.title, None);
         assert_eq!(window.id.as_str(), window_id(SESSION, &uuid));
         assert!(snapshot_windows(SESSION, &[dto(&uuid), dto(&uuid)]).is_err());
+    }
+
+    #[test]
+    fn script_reload_rebinds_only_matching_aw_limiter_owned_minimized_windows() {
+        let uuid = valid_uuid();
+        let mut previously_owned = dto(&uuid);
+        previously_owned.minimized = Some(true);
+        previously_owned.managed_hidden = true;
+        previously_owned.owner_token = Some("owner-token-1".into());
+        let old_windows = snapshot_windows(SESSION, &[previously_owned.clone()]).unwrap();
+        let old_owners = snapshot_owner_tokens(&[previously_owned]);
+
+        let mut still_minimized = dto(&uuid);
+        still_minimized.minimized = Some(true);
+        let new_session = "kwin-session-5678";
+        let mut new_windows = snapshot_windows(new_session, &[still_minimized]).unwrap();
+        let (owners, adoption_required) =
+            rebind_script_ownership(&old_windows, &old_owners, &mut new_windows, HashMap::new());
+        assert_eq!(owners.get(&uuid).map(String::as_str), Some("owner-token-1"));
+        assert!(adoption_required.contains(&uuid));
+        assert!(new_windows.get(&uuid).unwrap().managed_hidden);
+
+        let mut current_script_owner = dto(&uuid);
+        current_script_owner.minimized = Some(true);
+        current_script_owner.managed_hidden = true;
+        current_script_owner.owner_token = Some("owner-token-1".into());
+        let mut current_windows =
+            snapshot_windows(new_session, &[current_script_owner.clone()]).unwrap();
+        let current_tokens = snapshot_owner_tokens(&[current_script_owner]);
+        let (owners, adoption_required) = rebind_script_ownership(
+            &old_windows,
+            &old_owners,
+            &mut current_windows,
+            current_tokens,
+        );
+        assert_eq!(owners.get(&uuid).map(String::as_str), Some("owner-token-1"));
+        assert!(adoption_required.is_empty());
+
+        let mut unrelated = dto(&uuid);
+        unrelated.minimized = Some(true);
+        unrelated.class = Some("different-app".into());
+        let mut unrelated_windows = snapshot_windows(new_session, &[unrelated]).unwrap();
+        let (owners, adoption_required) = rebind_script_ownership(
+            &old_windows,
+            &old_owners,
+            &mut unrelated_windows,
+            HashMap::new(),
+        );
+        assert!(owners.is_empty());
+        assert!(adoption_required.is_empty());
+        assert!(!unrelated_windows.get(&uuid).unwrap().managed_hidden);
+
+        let mut user_minimized = dto(&uuid);
+        user_minimized.minimized = Some(false);
+        let mut visible_windows = snapshot_windows(new_session, &[user_minimized]).unwrap();
+        let (owners, adoption_required) = rebind_script_ownership(
+            &old_windows,
+            &old_owners,
+            &mut visible_windows,
+            HashMap::new(),
+        );
+        assert!(owners.is_empty());
+        assert!(adoption_required.is_empty());
     }
 
     #[test]

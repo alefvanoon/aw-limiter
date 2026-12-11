@@ -36,7 +36,7 @@ The repository implements i3/Sway IPC, generic X11 EWMH/ICCCM, Hyprland IPC, a K
 - `desktop/backends/i3_sway.rs`: bounded i3-compatible IPC framing, tree parsing, event subscription, reversible scratchpad movement, workspace and floating-state restoration, and protocol-checked close requests.
 - `desktop/backends/x11.rs`: EWMH client discovery and focus, X property/event subscriptions, per-window ICCCM minimization checks, and receipt-based restoration.
 - `desktop/backends/hyprland.rs`: short-lived command socket requests, bounded socket2 events, session-scoped client IDs, and reversible special-workspace restrictions.
-- `desktop/backends/kde.rs`: KWin script D-Bus bridge with versioned snapshots/events, bounded command polling, identity checks, and ownership-token restoration.
+- `desktop/backends/kde.rs`: KWin script D-Bus bridge with versioned snapshots/events, bounded command polling, identity checks, ownership-token restoration, and guarded ownership rebinding after script reloads.
 - `desktop/backends/gnome.rs`: GNOME Shell D-Bus client with versioned normalized window events and per-window minimize/restore/close support checks.
 - `desktop/backends/mock.rs`: in-memory backend for enforcement tests; never selected by the real detector.
 - `enforcement/matcher.rs`: exact case-insensitive alias matching across app ID, desktop app ID, X11 class and instance; titles do not identify apps.

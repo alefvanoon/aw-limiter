@@ -1310,7 +1310,8 @@ mod tests {
             .timer_request(Some(TimerCommand::PauseFocusMode))
             .await
             .unwrap();
-        assert!(!daemon.publish_status().focus_enabled);
+        assert!(daemon.publish_status().focus_enabled);
+        assert_eq!(backend.close_requests().len(), 1);
         daemon
             .timer_request(Some(TimerCommand::ResumeFocusMode))
             .await
@@ -1321,7 +1322,7 @@ mod tests {
             .await
             .unwrap();
         assert!(!daemon.publish_status().focus_enabled);
-        assert_eq!(backend.close_requests().len(), 2);
+        assert_eq!(backend.close_requests().len(), 1);
 
         daemon
             .timer_request(Some(TimerCommand::StartFocusMode))

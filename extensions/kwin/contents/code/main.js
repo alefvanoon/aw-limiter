@@ -334,6 +334,19 @@ function executeCommand(command) {
                     enqueueEvent({ type: "updated", window: windowDto(client) });
                 }
             }
+        } else if (command.action === "adopt") {
+            const existingOwner = ownership[command.internal_id];
+            if (!client.minimized) {
+                result = commandResult(command, false, false, "window_not_minimized");
+            } else if (existingOwner && existingOwner !== command.owner_token) {
+                result = commandResult(command, false, false, "ownership_token_mismatch");
+            } else if (existingOwner === command.owner_token) {
+                result = commandResult(command, true, false, null);
+            } else {
+                ownership[command.internal_id] = command.owner_token;
+                result = commandResult(command, true, true, null);
+                enqueueEvent({ type: "updated", window: windowDto(client) });
+            }
         } else if (command.action === "restore") {
             if (!client.minimized && ownership[command.internal_id] !== command.owner_token) {
                 // A repeated restore after a completed restore is a harmless

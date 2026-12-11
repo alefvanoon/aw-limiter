@@ -196,6 +196,58 @@ test("minimize and restore commands revalidate identity and use ownership tokens
     assert.equal(JSON.parse(completion.args[2]).changed, true);
 });
 
+test("script reload recovery adopts only a minimized window before restoring it", () => {
+    const window = client({ minimized: true });
+    const { calls } = startScript([window]);
+    const registration = call(calls, "Register");
+    const sessionId = registration.args[2];
+    registration.callback(JSON.stringify({ status: "ok" }));
+    const expected = {
+        app_id: "org.mozilla.firefox",
+        desktop_app_id: "org.mozilla.firefox",
+        class: "firefox",
+        instance: "Navigator",
+        pid: 4321,
+    };
+
+    const poll = call(calls, "AwaitCommand");
+    poll.callback(JSON.stringify({
+        kind: "command",
+        request_id: poll.args[1],
+        command: {
+            version: 1,
+            request_id: "adopt-request-1",
+            session_id: sessionId,
+            internal_id: UUID,
+            expected,
+            action: "adopt",
+            owner_token: "owner-token-1",
+        },
+    }));
+    let completion = call(calls, "Complete");
+    assert.equal(JSON.parse(completion.args[2]).ok, true);
+    assert.equal(JSON.parse(completion.args[2]).changed, true);
+    completion.callback(JSON.stringify({ status: "ok" }));
+
+    const nextPoll = call(calls, "AwaitCommand", calls.indexOf(completion));
+    nextPoll.callback(JSON.stringify({
+        kind: "command",
+        request_id: nextPoll.args[1],
+        command: {
+            version: 1,
+            request_id: "restore-request-1",
+            session_id: sessionId,
+            internal_id: UUID,
+            expected,
+            action: "restore",
+            owner_token: "owner-token-1",
+        },
+    }));
+    completion = calls.filter((entry) => entry.method === "Complete").at(-1);
+    assert.equal(JSON.parse(completion.args[2]).ok, true);
+    assert.equal(window.minimized, false);
+});
+
 test("a mismatched identity is never minimized", () => {
     const window = client();
     const { calls } = startScript([window]);

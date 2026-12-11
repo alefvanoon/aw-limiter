@@ -16,6 +16,21 @@ export function clockText(milliseconds) {
   return `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
+const sessionIsActive = (clock) => clock?.phase === 'running' || clock?.phase === 'paused';
+
+export function focusStartConflict(timer, timerView) {
+  if (!timer) return '';
+  const clock = timerView === 'focus_mode' ? timer.focus_mode : timer;
+  if (!['idle', 'completed'].includes(clock?.phase)) return '';
+  if (timerView === 'focus_mode' && timer.mode === 'focus' && sessionIsActive(timer)) {
+    return 'End the Pomodoro session before starting Focus Mode.';
+  }
+  if (timerView !== 'focus_mode' && timer.mode === 'focus' && sessionIsActive(timer.focus_mode)) {
+    return 'End Focus Mode before starting a Pomodoro session.';
+  }
+  return '';
+}
+
 function duration(seconds) {
   if (seconds > 0 && seconds < 60) return '<1m';
   const minutes = Math.floor(seconds / 60);
@@ -177,13 +192,14 @@ function startDashboard() {
     const startsFocus = ['idle', 'completed'].includes(phase) && (focusMode || timer?.mode === 'focus');
     const startIssue = startsFocus && clock ? (pages.hasUnsavedDistractions() ? 'Save distraction changes before starting Focus.'
       : focusStartIssue(policyAvailable ? policy : null, status, {requireTargets: focusMode})) : '';
-    $('timer-primary').disabled = timerBusy || !clock || Boolean(startIssue);
-    const otherTimer = focusMode ? (['running', 'paused'].includes(timer?.phase) && timer?.mode === 'focus' ? 'Pomodoro' : '')
-      : ['running', 'paused'].includes(timer?.focus_mode?.phase) ? 'Focus Mode' : '';
+    const startConflict = startsFocus ? focusStartConflict(timer, timerView) : '';
+    $('timer-primary').disabled = timerBusy || !clock || Boolean(startIssue) || Boolean(startConflict);
+    const otherTimer = focusMode ? (timer?.mode === 'focus' && sessionIsActive(timer) ? 'Pomodoro' : '')
+      : sessionIsActive(timer?.focus_mode) ? 'Focus Mode' : '';
     const otherSources = [otherTimer, status?.manual_focus_enabled ? 'Manual Focus' : ''].filter(Boolean);
-    const activeIssue = (timer?.focus_mode?.phase === 'running' || (timer?.mode === 'focus' && timer?.phase === 'running') || status?.manual_focus_enabled)
+    const activeIssue = (sessionIsActive(timer?.focus_mode) || (timer?.mode === 'focus' && sessionIsActive(timer)) || status?.manual_focus_enabled)
       ? status?.focus_error || (siteCount ? websiteEnforcementLabel(status) : '') : '';
-    message('focus-hint', [startIssue || activeIssue, otherSources.length ? `Also keeping Focus active: ${otherSources.join(' and ')}.` : ''].filter(Boolean).join(' '));
+    message('focus-hint', [startConflict || startIssue || activeIssue, otherSources.length ? `Also keeping Focus active: ${otherSources.join(' and ')}.` : ''].filter(Boolean).join(' '));
     $('timer-reset').hidden = false;
     $('timer-reset').disabled = timerBusy || !clock || phase === 'idle';
     $('timer-end').hidden = !active;

@@ -186,6 +186,10 @@ enum Interval {
     Completed,
 }
 
+fn interval_is_active(interval: Interval) -> bool {
+    matches!(interval, Interval::Running { .. } | Interval::Paused { .. })
+}
+
 #[derive(Clone, Copy, Default, Serialize, Deserialize)]
 struct DayTotal {
     focus_ms: i64,
@@ -319,7 +323,8 @@ impl Timer {
     }
 
     pub(crate) fn focusing(&self) -> bool {
-        (self.mode == TimerMode::Focus && self.deadline_ms().is_some()) || self.focus_mode_running()
+        (self.mode == TimerMode::Focus && interval_is_active(self.interval))
+            || interval_is_active(self.focus_mode.interval)
     }
 
     fn remaining(&self, now: i64) -> i64 {
@@ -1038,6 +1043,37 @@ mod tests {
             .apply(TimerCommand::EndFocusMode, start + 30_000)
             .unwrap();
         assert_eq!(timer.view(start + 40_000).today.focus_seconds, 2);
+    }
+
+    #[test]
+    fn paused_focus_sessions_remain_active_until_ended() {
+        let start = Local::now().timestamp_millis();
+        let mut pomodoro = Timer::default();
+        pomodoro
+            .apply(
+                TimerCommand::Start {
+                    mode: TimerMode::Focus,
+                },
+                start,
+            )
+            .unwrap();
+        pomodoro.apply(TimerCommand::Pause, start + 5_000).unwrap();
+        assert!(pomodoro.focusing());
+        pomodoro.apply(TimerCommand::End, start + 10_000).unwrap();
+        assert!(!pomodoro.focusing());
+
+        let mut focus_mode = Timer::default();
+        focus_mode
+            .apply(TimerCommand::StartFocusMode, start)
+            .unwrap();
+        focus_mode
+            .apply(TimerCommand::PauseFocusMode, start + 5_000)
+            .unwrap();
+        assert!(focus_mode.focusing());
+        focus_mode
+            .apply(TimerCommand::EndFocusMode, start + 10_000)
+            .unwrap();
+        assert!(!focus_mode.focusing());
     }
 
     #[test]

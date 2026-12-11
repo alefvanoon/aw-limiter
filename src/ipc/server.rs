@@ -25,7 +25,7 @@ use crate::{
         Command, DesktopEventMessage, MAX_MESSAGE_BYTES, PROTOCOL_VERSION, Reply, ReplyData,
         Request, decode_request_frame, encode_reply_frame, read_bounded_line,
     },
-    website::bridge::{RuleAcknowledgement, VERSION, WebsiteBridge},
+    website::bridge::{RuleAcknowledgement, RuleSnapshot, VERSION, WebsiteBridge},
 };
 
 #[derive(Debug)]
@@ -220,8 +220,7 @@ async fn serve_connection_inner<S: AsyncRead + AsyncWrite + Unpin>(
         let latest = rules.clone();
         let send_rules = async {
             loop {
-                let mut line = serde_json::to_vec(&*rules.borrow_and_update())?;
-                line.push(b'\n');
+                let line = encode_website_rule_frame(&rules.borrow_and_update())?;
                 write_half.write_all(&line).await?;
                 if rules.changed().await.is_err() {
                     return Ok(());
@@ -280,6 +279,17 @@ pub fn protocol_version() -> u16 {
     PROTOCOL_VERSION
 }
 
+fn encode_website_rule_frame(snapshot: &RuleSnapshot) -> Result<Vec<u8>> {
+    let mut frame = serde_json::to_vec(snapshot)?;
+    if frame.len() > MAX_MESSAGE_BYTES {
+        return Err(Error::Protocol(format!(
+            "website rule snapshot exceeds {MAX_MESSAGE_BYTES} bytes"
+        )));
+    }
+    frame.push(b'\n');
+    Ok(frame)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -288,8 +298,47 @@ mod tests {
         ipc::protocol::{
             Command, DesktopEventMessage, Request, decode_reply_frame, encode_request_frame,
         },
-        website::WebsiteBlockRule,
+        website::{MAX_CONFIGURED_WEBSITES, WebsiteBlockRule},
     };
+
+    fn maximum_legal_website_snapshot() -> RuleSnapshot {
+        let rules = (0..MAX_CONFIGURED_WEBSITES)
+            .map(|index| WebsiteBlockRule {
+                host: format!(
+                    "{}.{}.{}.x{index:0>60}",
+                    "a".repeat(63),
+                    "b".repeat(63),
+                    "c".repeat(63)
+                ),
+                reason: "daily_limit,focus".into(),
+            })
+            .collect();
+        RuleSnapshot {
+            version: VERSION,
+            revision: u64::MAX,
+            rules,
+        }
+    }
+
+    #[test]
+    fn maximum_legal_website_snapshot_fits_both_stream_frames() {
+        let frame = encode_website_rule_frame(&maximum_legal_website_snapshot()).unwrap();
+        assert!(frame.len() <= MAX_MESSAGE_BYTES + 1);
+        assert!(frame[..frame.len() - 1].len() <= MAX_MESSAGE_BYTES);
+    }
+
+    #[test]
+    fn oversized_website_snapshot_is_rejected_before_stream_write() {
+        let mut snapshot = maximum_legal_website_snapshot();
+        snapshot
+            .rules
+            .extend((0..MAX_CONFIGURED_WEBSITES).map(|_| WebsiteBlockRule {
+                host: "a".repeat(253),
+                reason: "daily_limit,focus".into(),
+            }));
+        let error = encode_website_rule_frame(&snapshot).unwrap_err();
+        assert!(error.to_string().contains("website rule snapshot exceeds"));
+    }
 
     #[tokio::test]
     async fn website_rule_subscription_sends_initial_state_and_updates() {
