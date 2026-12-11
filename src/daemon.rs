@@ -921,7 +921,14 @@ mod tests {
     use crate::{
         dashboard::ManagedAppProfile,
         desktop::{backends::mock::MockBackend, model::WindowId},
-        ipc::protocol::{PROTOCOL_VERSION, Request},
+        ipc::{
+            protocol::{
+                Command as IpcCommand, PROTOCOL_VERSION, Request, encode_request_frame,
+                read_bounded_line,
+            },
+            server::serve_connection_with_site_rules,
+        },
+        website::bridge::{RuleAcknowledgement, VERSION as WEBSITE_RULES_VERSION},
     };
 
     fn profile(policy: &mut DashboardPolicy, app: &str) {
@@ -1061,6 +1068,115 @@ mod tests {
         assert_eq!(daemon.published_site_rules.rules()[0].host, "example.com");
         daemon.set_focus(false).await.unwrap();
         assert!(daemon.published_site_rules.rules().is_empty());
+    }
+
+    #[tokio::test]
+    async fn daily_site_budget_streams_a_browser_block_rule_and_clear_over_ipc() {
+        use tokio::io::{AsyncWriteExt, BufReader};
+
+        let directory = tempfile::tempdir().unwrap();
+        let mut policy = DashboardPolicy::default();
+        policy.daily_site_limits.insert("example.org".into(), 60);
+        let mut daemon = Daemon::new(
+            Arc::new(MockBackend::new(vec![])),
+            policy,
+            directory.path().join("policy.json"),
+            vec![],
+        )
+        .unwrap();
+
+        let (mut browser, server) = tokio::io::duplex(64 * 1024);
+        let (requests, _request_rx) = mpsc::channel(1);
+        let bridge = daemon.published_site_rules.clone();
+        let server_task = tokio::spawn(serve_connection_with_site_rules(
+            server,
+            requests,
+            bridge.clone(),
+        ));
+        let request = Request {
+            version: PROTOCOL_VERSION,
+            id: 1,
+            command: IpcCommand::SubscribeWebsiteRules,
+        };
+        browser
+            .write_all(&encode_request_frame(&request).unwrap())
+            .await
+            .unwrap();
+        let mut browser = BufReader::new(browser);
+
+        let initial: serde_json::Value = serde_json::from_slice(
+            &tokio::time::timeout(Duration::from_secs(2), read_bounded_line(&mut browser))
+                .await
+                .expect("browser should receive the initial rules")
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(initial["rules"], serde_json::json!([]));
+
+        let mut initial_ack = serde_json::to_vec(&RuleAcknowledgement {
+            version: WEBSITE_RULES_VERSION,
+            revision: 0,
+            error: None,
+        })
+        .unwrap();
+        initial_ack.push(b'\n');
+        browser.get_mut().write_all(&initial_ack).await.unwrap();
+
+        let today = chrono::Local::now().date_naive();
+        daemon
+            .apply_budget(BudgetEvaluation {
+                revision: 0,
+                date: today,
+                kind: budget_monitor::BudgetKind::Websites,
+                blocked: Some(Ok(BTreeSet::from(["example.org".into()]))),
+            })
+            .await
+            .unwrap();
+        let blocked: serde_json::Value = serde_json::from_slice(
+            &tokio::time::timeout(Duration::from_secs(2), read_bounded_line(&mut browser))
+                .await
+                .expect("browser should receive the daily-limit rule")
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            blocked["rules"],
+            serde_json::json!([{"host":"example.org","reason":"daily_limit"}])
+        );
+
+        let mut blocked_ack = serde_json::to_vec(&RuleAcknowledgement {
+            version: WEBSITE_RULES_VERSION,
+            revision: blocked["revision"].as_u64().unwrap(),
+            error: None,
+        })
+        .unwrap();
+        blocked_ack.push(b'\n');
+        browser.get_mut().write_all(&blocked_ack).await.unwrap();
+
+        daemon
+            .apply_budget(BudgetEvaluation {
+                revision: 0,
+                date: today,
+                kind: budget_monitor::BudgetKind::Websites,
+                blocked: Some(Ok(BTreeSet::new())),
+            })
+            .await
+            .unwrap();
+        let cleared: serde_json::Value = serde_json::from_slice(
+            &tokio::time::timeout(Duration::from_secs(2), read_bounded_line(&mut browser))
+                .await
+                .expect("browser should receive the cleared daily-limit rule")
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(cleared["rules"], serde_json::json!([]));
+
+        drop(browser);
+        tokio::time::timeout(Duration::from_secs(2), server_task)
+            .await
+            .expect("closed browser connection should stop the rule stream")
+            .unwrap()
+            .unwrap();
     }
 
     #[tokio::test]
