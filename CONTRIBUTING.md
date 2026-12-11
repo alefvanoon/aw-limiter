@@ -15,6 +15,7 @@ Build and run the automated checks from the repository root:
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked --all-targets --all-features
+sh scripts/test-timezones.sh
 cargo build --locked --release --all-features --bins
 cargo deny --locked --all-features check
 sh scripts/test-web.sh

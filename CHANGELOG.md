@@ -11,6 +11,7 @@ All notable changes to aw-limiter are documented here. This project follows [Kee
 - Hyprland socket IPC, KWin script/session-D-Bus, and GNOME Shell/session-D-Bus adapters with bounded events, session-scoped identifiers, and reversible window operations. Runtime verification remains pending for these desktops.
 - CI gates for the declared Rust floor, stable Clippy/format checks, dashboard and Brave tests, plus per-user install and removal scripts.
 - JavaScript test files now run in separate, time-bounded Node processes for clean cross-version exits.
+- Timer and daily-budget date tests run in UTC, a DST-observing zone, and an extreme UTC offset.
 - Brave native-messaging and extension lifecycle regression coverage.
 - Brave now covers matching pages that were already open when a website rule starts, preserving the loaded page and its unsaved state.
 - Release archives now include generated HTML containing the dependency license texts, alongside the crate/license inventory.
