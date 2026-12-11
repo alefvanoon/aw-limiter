@@ -165,11 +165,11 @@ export function createPages({ distractions, settings, api, refresh, navigate }) 
   }
 
   function renderSites() {
-    if (!policy) { saveSites.disabled = true; return; }
     const writeAvailability = policyWriteAvailability(status, policyAvailable);
     for (const control of siteAddForm.querySelectorAll('input, button')) {
       control.disabled = applying || !writeAvailability.available;
     }
+    if (!policy) { saveSites.disabled = true; return; }
     const selected = new Set(policy.focus_sites ?? []);
     const blocked = new Set(status?.website_budget_blocked ?? []);
     const hosts = websiteHosts(websiteUsage?.sites ?? [], selected, policy.daily_site_limits ?? {}, addedSites, siteEdits);
