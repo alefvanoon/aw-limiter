@@ -3,12 +3,12 @@ let port;
 let updates = Promise.resolve();
 let reconnectDelayMinutes = 0.5;
 
-function clearRules() {
-  updates = updates.then(async () => {
-    const rules = await chrome.declarativeNetRequest.getSessionRules();
-    const ids = rules.map((rule) => rule.id);
-    if (ids.length) await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: ids });
-  }).catch(() => {});
+async function replaceRules(addRules) {
+  const existing = await chrome.declarativeNetRequest.getSessionRules();
+  await chrome.declarativeNetRequest.updateSessionRules({
+    removeRuleIds: existing.map((rule) => rule.id),
+    addRules,
+  });
 }
 
 function rulesFor(snapshot) {
@@ -25,36 +25,60 @@ function rulesFor(snapshot) {
   });
 }
 
-function applyRules(snapshot) {
-  const addRules = rulesFor(snapshot);
-  updates = updates.then(async () => {
-    const existing = await chrome.declarativeNetRequest.getSessionRules();
-    await chrome.declarativeNetRequest.updateSessionRules({
-      removeRuleIds: existing.map((rule) => rule.id),
-      addRules,
-    });
-  }).catch(() => {});
+function enqueue(action) {
+  updates = updates.then(action).catch((error) => console.error('aw-limiter:', error));
+}
+
+function applyRules(connection, snapshot) {
+  if (snapshot?.version !== 1 || !Number.isSafeInteger(snapshot.revision) || snapshot.revision < 0) {
+    connection.disconnect();
+    onDisconnected(connection);
+    return;
+  }
+  enqueue(async () => {
+    if (connection !== port) return;
+    let error = null;
+    try {
+      const rules = rulesFor(snapshot);
+      if (!Array.isArray(snapshot.rules) || rules.length !== snapshot.rules.length) {
+        throw new Error('Invalid browser rules received from the daemon');
+      }
+      await replaceRules(rules);
+    } catch (failure) {
+      error = String(failure.message ?? failure).slice(0, 300);
+    }
+    if (connection === port) connection.postMessage({ version: 1, revision: snapshot.revision, error });
+  });
+}
+
+function onDisconnected(connection) {
+  if (connection && connection !== port) return;
+  if (connection === port) port = undefined;
+  enqueue(() => replaceRules([]));
+  const delay = reconnectDelayMinutes;
+  reconnectDelayMinutes = Math.min(5, reconnectDelayMinutes * 2);
+  chrome.alarms.create('aw-limiter-reconnect', { delayInMinutes: delay });
 }
 
 function connect() {
   if (port) return;
   try {
     chrome.alarms.clear('aw-limiter-reconnect');
-    port = chrome.runtime.connectNative(HOST);
-    port.onMessage.addListener((snapshot) => {
+    const connection = chrome.runtime.connectNative(HOST);
+    port = connection;
+    connection.onMessage.addListener((snapshot) => {
       reconnectDelayMinutes = 0.5;
-      applyRules(snapshot);
+      applyRules(connection, snapshot);
     });
-    port.onDisconnect.addListener(() => {
-      port = undefined;
-      clearRules();
-      const delay = reconnectDelayMinutes;
-      reconnectDelayMinutes = Math.min(5, reconnectDelayMinutes * 2);
-      chrome.alarms.create('aw-limiter-reconnect', { delayInMinutes: delay });
+    connection.onDisconnect.addListener(() => {
+      if (chrome.runtime.lastError) console.warn('aw-limiter:', chrome.runtime.lastError.message);
+      onDisconnected(connection);
     });
-    port.postMessage({ version: 1 });
+    connection.postMessage({ version: 1 });
   } catch {
-    clearRules();
+    const failed = port;
+    onDisconnected(failed);
+    failed?.disconnect();
   }
 }
 

@@ -26,6 +26,7 @@ fn window(id: &str, app_id: &str) -> Window {
         workspace: Some("1".into()),
         focused: false,
         minimized: Some(false),
+        floating: None,
         scratchpad: false,
         managed_hidden: false,
         backend_tag: None,
@@ -277,7 +278,21 @@ async fn focus_mode_does_not_repeat_close_requests_for_window_events() {
             .unwrap();
     }
 
-    assert_eq!(backend.close_requests().len(), 1);
+    let focused = window("focus-window", "firefox");
+    controller
+        .handle_event(WindowEvent::FocusChanged(Some(focused.clone())))
+        .await
+        .unwrap();
+    controller
+        .handle_event(WindowEvent::FocusChanged(None))
+        .await
+        .unwrap();
+    controller
+        .handle_event(WindowEvent::FocusChanged(Some(focused)))
+        .await
+        .unwrap();
+
+    assert_eq!(backend.close_requests().len(), 2);
 }
 
 #[tokio::test]
@@ -406,6 +421,19 @@ async fn shutdown_restores_owned_windows() {
 
     controller.restore_on_shutdown().await.unwrap();
 
+    assert!(!backend.list_windows().await.unwrap()[0].scratchpad);
+}
+
+#[tokio::test]
+async fn shutdown_retains_receipts_after_a_transient_restore_failure() {
+    let backend = Arc::new(MockBackend::new(vec![window("a", "firefox")]));
+    let controller = controller(backend.clone());
+    controller.block("firefox").await.unwrap();
+    backend.fail_next_restorations(1);
+
+    assert!(controller.restore_on_shutdown().await.is_err());
+    assert!(backend.list_windows().await.unwrap()[0].scratchpad);
+    controller.restore_on_shutdown().await.unwrap();
     assert!(!backend.list_windows().await.unwrap()[0].scratchpad);
 }
 
@@ -598,4 +626,59 @@ async fn changing_budget_key_case_keeps_the_window_restricted() {
             .unwrap();
         assert_eq!(changes, expected_changes);
     }
+}
+
+#[tokio::test]
+async fn focus_does_not_close_a_conflicting_strong_identity_with_a_shared_instance() {
+    let mut other = window("other", "unselected-browser");
+    other.instance = Some("firefox".into());
+    let backend = Arc::new(MockBackend::new(vec![other]));
+    let controller = controller(backend.clone());
+    controller
+        .set_focus_enabled(true, &["firefox".to_owned()].into())
+        .await
+        .unwrap();
+    assert!(backend.close_requests().is_empty());
+}
+
+#[tokio::test]
+async fn budget_sweep_attempts_later_windows_after_an_operation_fails() {
+    let backend = Arc::new(MockBackend::new(vec![
+        window("a", "firefox"),
+        window("b", "firefox"),
+        window("c", "code"),
+    ]));
+    backend.fail_next_restrictions(1);
+    let controller = controller(backend.clone());
+    let targets = ["firefox".into(), "editor".into()].into();
+    assert!(
+        controller
+            .replace_reason_apps(BlockReason::Budget, &targets)
+            .await
+            .is_err()
+    );
+    let windows = backend.list_windows().await.unwrap();
+    assert_eq!(windows[0].id.as_str(), "a");
+    assert!(!windows[0].scratchpad);
+    assert!(windows[1].scratchpad);
+    assert!(windows[2].scratchpad);
+}
+
+#[tokio::test]
+async fn windows_left_hidden_on_unblock_are_still_restored_on_shutdown() {
+    let backend = Arc::new(MockBackend::new(vec![window("a", "firefox")]));
+    let controller = EnforcementController::new(
+        backend.clone(),
+        matcher(),
+        RestrictionStrategy::Auto,
+        false,
+        true,
+    );
+    controller.block("firefox").await.unwrap();
+    assert_eq!(controller.unblock("firefox").await.unwrap(), 0);
+    assert!(backend.list_windows().await.unwrap()[0].scratchpad);
+    controller.reconcile().await.unwrap();
+    assert!(backend.list_windows().await.unwrap()[0].scratchpad);
+    controller.restore_on_shutdown().await.unwrap();
+    assert!(!backend.list_windows().await.unwrap()[0].scratchpad);
 }

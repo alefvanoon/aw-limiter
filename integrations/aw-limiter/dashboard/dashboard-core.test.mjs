@@ -2,11 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   applyAppEdits,
+  applySiteEdits,
+  focusStartIssue,
+  indexWebsiteUsage,
   minutesToSeconds,
   normalizePolicy,
   policyMatchesStatus,
   websiteHosts,
-  usageForWebsiteHost,
 } from './dashboard-core.mjs';
 
 const profiles = [
@@ -15,12 +17,41 @@ const profiles = [
 ];
 
 test('website usage shown for a rule includes matching subdomains', () => {
-  assert.equal(usageForWebsiteHost([
+  const index = indexWebsiteUsage([
     { host: 'example.com', seconds: 60 },
     { host: 'docs.example.com', seconds: 30 },
     { host: 'notexample.com', seconds: 120 },
-  ], 'example.com'), 90);
-  assert.equal(usageForWebsiteHost([], 'example.com', false), null);
+    { host: 'uk.example.com', seconds: 15 },
+  ]);
+  assert.equal(index.get('example.com'), 105);
+  assert.equal(index.get('docs.example.com'), 30);
+  assert.equal(index.has('new.example.com'), false);
+});
+
+test('adding or editing a website preserves its other saved fields', () => {
+  const policy = {focus_sites: ['example.com'], daily_site_limits: {'example.com': 300}};
+  assert.deepEqual(applySiteEdits(policy, new Map([['example.com', {}]])), policy);
+  assert.deepEqual(applySiteEdits(policy, new Map([['example.com', {focus: false}]])), {
+    focus_sites: [], daily_site_limits: {'example.com': 300},
+  });
+});
+
+test('invalid input cannot clear a saved website limit', () => {
+  const policy = {focus_sites: [], daily_site_limits: {'example.com': 300}};
+  assert.throws(() => applySiteEdits(policy, new Map([['example.com', {limitMinutes: '', invalid: true}]])), /example\.com/);
+  assert.deepEqual(applySiteEdits(policy, new Map([['example.com', {limitMinutes: ''}]])), {
+    focus_sites: [], daily_site_limits: {},
+  });
+});
+
+test('Focus actions distinguish applied website rules from a connected bridge', () => {
+  const policy = {focus_apps: [], focus_sites: ['example.com']};
+  assert.match(focusStartIssue(policy, {website_enforcement: {connected: true, state: 'pending'}}), /applying/i);
+  assert.match(focusStartIssue(policy, {website_enforcement: {connected: true, state: 'failed'}}), /failed/i);
+  assert.match(focusStartIssue(policy, {website_enforcement: {connected: false, state: 'disconnected'}}), /connect/i);
+  assert.equal(focusStartIssue(policy, {website_enforcement: {connected: true, state: 'applied'}}), '');
+  assert.match(focusStartIssue({}, {}, {requireTargets: true}), /select/i);
+  assert.equal(focusStartIssue({}, {}), '');
 });
 
 test('manually added websites render without ActivityWatch history', () => {
@@ -44,6 +75,18 @@ test('saving edits to one app preserves rules for apps hidden by search', () => 
 
   assert.deepEqual(savedWithEdits.focus_apps, ['editor', 'firefox']);
   assert.deepEqual(savedWithEdits.daily_limits, { firefox: 3630 });
+});
+
+test('invalid app limit input cannot silently remove a saved limit', () => {
+  const policy = {focus_apps: [], daily_limits: {firefox: 3600}};
+  assert.throws(
+    () => applyAppEdits(policy, new Map([['firefox', {limitMinutes: '1.5'}]])),
+    /positive whole number/,
+  );
+  assert.deepEqual(policy.daily_limits, {firefox: 3600});
+  assert.deepEqual(applyAppEdits(policy, new Map([['firefox', {limitMinutes: ''}]])), {
+    focus_apps: [], daily_limits: {},
+  });
 });
 
 test('policy normalization retains configured profile keys and applies defaults', () => {

@@ -1,5 +1,5 @@
 import { createPages } from './pages.mjs';
-import { policyMatchesStatus } from './dashboard-core.mjs';
+import { focusStartIssue, websiteEnforcementLabel } from './dashboard-core.mjs';
 
 const $ = (id) => document.getElementById(id);
 const modes = { focus: 'Focus', short_break: 'Short break', long_break: 'Long break' };
@@ -61,7 +61,11 @@ async function api(path, options = {}) {
     throw new Error('Cannot reach aw-limiter. Check that the daemon is running.');
   }
   const result = response.headers.get('content-type')?.includes('application/json') ? await response.json() : null;
-  if (!response.ok) throw new Error(result?.error || `Request failed (HTTP ${response.status}).`);
+  if (!response.ok) {
+    const error = new Error(result?.error || `Request failed (HTTP ${response.status}).`);
+    error.status = response.status;
+    throw error;
+  }
   return result;
 }
 
@@ -86,6 +90,7 @@ function startDashboard() {
   let timerUpdatedAt = Date.now();
   let status = null;
   let policy = null;
+  let policyAvailable = false;
   let timerBusy = false;
   let requestVersion = 0;
   let pollPending = false;
@@ -98,7 +103,7 @@ function startDashboard() {
 
   function navigate(next) {
     if (!routes.includes(next)) return;
-    if (location.hash !== `#${next}`) location.hash = next;
+    if (location.hash !== `#${next}`) history.pushState(null, '', `#${next}`);
     showRoute(next);
   }
 
@@ -112,17 +117,17 @@ function startDashboard() {
       else link.removeAttribute('aria-current');
     }
     document.title = `${route[0].toUpperCase() + route.slice(1)} · aw-limiter`;
-    if (previousRoute) {
-      window.scrollTo(0, 0);
-      $('workspace').focus({preventScroll: true});
-    }
+    $('workspace').scrollTop = 0;
+    window.scrollTo(0, 0);
+    if (previousRoute) $('workspace').focus({preventScroll: true});
+    pages.showDistractions(route === 'distractions');
     if (route === 'activity') { renderActivity(); void refreshUsage(); }
   }
 
   function routeFromHash() {
     const hash = location.hash.slice(1);
     if (routes.includes(hash)) showRoute(hash);
-    else if (!route) showRoute('focus');
+    else if (!hash || !route) showRoute('focus');
   }
 
   function drawCountdown() {
@@ -157,22 +162,30 @@ function startDashboard() {
       button.setAttribute('aria-pressed', String(button.dataset.timerView === timerView));
     }
     $('pomodoro-mode-picker').hidden = focusMode;
+    $('focus-mode-picker').hidden = !focusMode;
+    for (const button of document.querySelectorAll('[data-focus-mode]')) {
+      button.setAttribute('aria-pressed', String(button.dataset.focusMode === (timer?.focus_mode?.mode ?? 'timer')));
+      button.disabled = timerBusy || !timer || active;
+    }
     const names = policy?.focus_apps ?? status?.focus_apps;
     const siteCount = policy?.focus_sites?.length ?? 0;
-    const bridgeWarning = siteCount && !pages.websiteBridgeConnected() ? ' · Brave extension disconnected' : '';
-    $('selected-summary').textContent = names ? `${names.length} ${names.length === 1 ? 'app' : 'apps'} · ${siteCount} ${siteCount === 1 ? 'site' : 'sites'} selected${bridgeWarning}` : 'Selection unavailable';
+    $('selected-summary').textContent = names ? `${names.length} ${names.length === 1 ? 'app' : 'apps'} · ${siteCount} ${siteCount === 1 ? 'site' : 'sites'} selected` : 'Selection unavailable';
     for (const button of document.querySelectorAll('[data-mode]')) {
       button.setAttribute('aria-pressed', String(button.dataset.mode === (timer?.mode ?? 'focus')));
       button.disabled = timerBusy || !timer || active;
     }
-    const startsFocus = phase !== 'running' && (focusMode || timer?.mode === 'focus');
-    const selectedApps = Boolean(policy?.focus_apps?.length);
-    const selectedSites = Boolean(policy?.focus_sites?.length);
-    const appReady = !selectedApps || (status?.backend_healthy && status?.enforcement_available && policyMatchesStatus(policy, status));
-    const sitesReady = !selectedSites || pages.websiteBridgeConnected();
-    $('timer-primary').disabled = timerBusy || !clock || (startsFocus && ((!selectedApps && !selectedSites) || !appReady || !sitesReady));
-    $('timer-reset').hidden = focusMode;
-    $('timer-reset').disabled = timerBusy || !timer || timer.phase === 'idle';
+    const startsFocus = ['idle', 'completed'].includes(phase) && (focusMode || timer?.mode === 'focus');
+    const startIssue = startsFocus && clock ? (pages.hasUnsavedDistractions() ? 'Save distraction changes before starting Focus.'
+      : focusStartIssue(policyAvailable ? policy : null, status, {requireTargets: focusMode})) : '';
+    $('timer-primary').disabled = timerBusy || !clock || Boolean(startIssue);
+    const otherTimer = focusMode ? (['running', 'paused'].includes(timer?.phase) && timer?.mode === 'focus' ? 'Pomodoro' : '')
+      : ['running', 'paused'].includes(timer?.focus_mode?.phase) ? 'Focus Mode' : '';
+    const otherSources = [otherTimer, status?.manual_focus_enabled ? 'Manual Focus' : ''].filter(Boolean);
+    const activeIssue = (timer?.focus_mode?.phase === 'running' || (timer?.mode === 'focus' && timer?.phase === 'running') || status?.manual_focus_enabled)
+      ? status?.focus_error || (siteCount ? websiteEnforcementLabel(status) : '') : '';
+    message('focus-hint', [startIssue || activeIssue, otherSources.length ? `Also keeping Focus active: ${otherSources.join(' and ')}.` : ''].filter(Boolean).join(' '));
+    $('timer-reset').hidden = false;
+    $('timer-reset').disabled = timerBusy || !clock || phase === 'idle';
     $('timer-end').hidden = !active;
     $('timer-end').disabled = timerBusy;
     if (!timer) {
@@ -185,8 +198,8 @@ function startDashboard() {
     const isFocus = focusMode || timer.mode === 'focus';
     const phaseLabel = focusMode ? ({
       idle: 'Ready to focus',
-      running: 'Restrictions active',
-      paused: 'Paused · restrictions released',
+      running: 'Focusing',
+      paused: 'Paused',
       completed: 'Focus session ended',
     }[phase] ?? 'Ready') : ({idle: isFocus ? 'Ready to focus' : 'Ready for a break', paused: 'Paused', running: isFocus ? 'Focusing' : modes[timer.mode], completed: isFocus ? 'Focus session complete' : 'Break complete'}[phase]);
     if ($('timer-phase').textContent !== phaseLabel) $('timer-phase').textContent = phaseLabel;
@@ -268,11 +281,14 @@ function startDashboard() {
     renderWeek();
     renderUsage();
     const items = new Set([...(status?.blocked_apps ?? []), ...(status?.budget_blocked ?? []), ...(status?.focus_enabled ? status.focus_apps ?? [] : [])]);
+    const sites = status?.website_enforcement?.state === 'applied'
+      ? new Set([...(status.website_budget_blocked ?? []), ...(status.focus_enabled ? policy?.focus_sites ?? [] : [])]) : new Set();
     const target = $('restricted-apps');
-    if (items.size) {
+    if (items.size || sites.size) {
       const names = new Map((status?.app_profiles ?? []).map(profile => [profile.key, profile.name]));
-      target.replaceChildren(...[...items].map(key => element('span', 'chip', names.get(key) || key)));
-    } else target.textContent = status ? 'No apps are currently restricted.' : 'Restriction status unavailable.';
+      target.replaceChildren(...[...items].map(key => element('span', 'chip', names.get(key) || key)),
+        ...[...sites].map(host => element('span', 'chip', host)));
+    } else target.textContent = status ? 'No apps or websites are currently restricted.' : 'Restriction status unavailable.';
   }
 
   async function refreshUsage() {
@@ -289,7 +305,8 @@ function startDashboard() {
     const results = await Promise.allSettled(['/api/status', '/api/policy', '/api/timer'].map(path => api(path)));
     if (version !== requestVersion) return;
     status = results[0].status === 'fulfilled' ? results[0].value : null;
-    if (results[1].status === 'fulfilled') policy = results[1].value;
+    policyAvailable = results[1].status === 'fulfilled';
+    if (policyAvailable) policy = results[1].value;
     timer = results[2].status === 'fulfilled' ? results[2].value : null;
     timerUpdatedAt = Date.now();
     if (!timerViewResolved && timer) {
@@ -298,7 +315,8 @@ function startDashboard() {
     }
     const failed = results.find(result => result.status === 'rejected');
     message('connection-error', failed?.reason?.message || '');
-    pages.update({status, policy, timer, policyAvailable: results[1].status === 'fulfilled'});
+    const snapshot = {status, policy, timer, policyAvailable};
+    pages.update(snapshot);
     renderFocus();
     if (route === 'activity') renderActivity();
     const today = new Date();
@@ -306,6 +324,7 @@ function startDashboard() {
       node.textContent = today.toLocaleDateString(undefined, {weekday:'short', month:'short', day:'numeric'});
       node.dateTime = timer?.today.date ?? '';
     }
+    return snapshot;
   }
 
   async function timerAction(action, mode) {
@@ -316,6 +335,7 @@ function startDashboard() {
     renderFocus();
     try {
       timer = await api('/api/timer', {method:'POST', body:{action, ...(mode ? {mode} : {})}});
+      timerUpdatedAt = Date.now();
       renderFocus();
       await refresh();
     } catch (error) { message('timer-error', error.message); }
@@ -331,7 +351,7 @@ function startDashboard() {
     else if (phase === 'paused') void timerAction('resume');
     else void timerAction('start', timer.mode);
   });
-  $('timer-reset').addEventListener('click', () => void timerAction('reset'));
+  $('timer-reset').addEventListener('click', () => void timerAction(timerView === 'focus_mode' ? 'reset_focus_mode' : 'reset'));
   $('timer-end').addEventListener('click', () => void timerAction(timerView === 'focus_mode' ? 'end_focus_mode' : 'end'));
   for (const button of document.querySelectorAll('[data-timer-view]')) {
     button.addEventListener('click', () => {
@@ -339,6 +359,9 @@ function startDashboard() {
       renderFocus();
     });
   }
+  for (const button of document.querySelectorAll('[data-focus-mode]')) button.addEventListener('click', () => {
+    if (button.dataset.focusMode !== timer?.focus_mode?.mode) void timerAction('select_focus_mode', button.dataset.focusMode);
+  });
   for (const button of document.querySelectorAll('[data-mode]')) button.addEventListener('click', () => {
     if (button.dataset.mode !== timer?.mode) void timerAction('select', button.dataset.mode);
   });
@@ -347,6 +370,12 @@ function startDashboard() {
     else navigate('distractions');
   });
   $('refresh-usage').addEventListener('click', refreshUsage);
+  for (const link of document.querySelectorAll('[data-route], .brand')) link.addEventListener('click', event => {
+    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    navigate(link.dataset.route ?? 'focus');
+  });
+  window.addEventListener('popstate', routeFromHash);
   window.addEventListener('hashchange', routeFromHash);
   routeFromHash();
   void refresh();

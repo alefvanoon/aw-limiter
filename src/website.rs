@@ -6,6 +6,8 @@ use reqwest::Url;
 
 use crate::error::{Error, Result};
 
+pub mod bridge;
+
 pub const MAX_CONFIGURED_WEBSITES: usize = 128;
 
 pub fn normalize_host(input: &str) -> Result<String> {

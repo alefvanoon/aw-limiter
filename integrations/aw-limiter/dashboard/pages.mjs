@@ -1,7 +1,7 @@
-import { applyAppEdits, minutesToSeconds, normalizePolicy, policyMatchesStatus, usageForWebsiteHost, websiteHosts } from './dashboard-core.mjs';
+import { applyAppEdits, applySiteEdits, focusStartIssue, indexWebsiteUsage, normalizePolicy, websiteEnforcementLabel, websiteHosts } from './dashboard-core.mjs';
 
 const filters = ['All', 'Running', 'Selected', 'Restricted'];
-const timerFields = [['focus', 'Focus'], ['short_break', 'Short break'], ['long_break', 'Long break']];
+const timerFields = [['focus', 'Focus'], ['short_break', 'Short break'], ['long_break', 'Long break'], ['focus_mode', 'Focus countdown']];
 
 const icons = {
   search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/>',
@@ -14,7 +14,7 @@ function icon(name) {
 }
 
 function message(element, value, error = false) {
-  element.textContent = value;
+  if (element.textContent !== value) element.textContent = value;
   element.classList.toggle('pg-error', error);
 }
 
@@ -41,6 +41,7 @@ function distractionMarkup() {
     <p class="pg-empty" id="apps-empty">Loading applications…</p>
     <section class="pg-card pg-sites"><header class="pg-header"><div><h2>Websites</h2><p>Choose sites to block during Focus or set a daily limit.</p></div></header>
       <form class="pg-site-add" id="site-add-form"><label class="pg-search"><input id="site-host" type="text" inputmode="url" autocomplete="url" placeholder="example.com" aria-label="Website domain"></label><button class="pg-quiet" type="submit">Add website</button></form>
+      <p class="pg-message" id="site-bridge" role="status"></p>
       <p class="pg-message" id="site-source" role="status">Loading websites from ActivityWatch…</p>
       <div id="site-rows" class="pg-site-list"></div>
       <div class="pg-actions"><button class="pg-primary" id="save-sites" type="button" disabled>Save website rules</button><span class="pg-message" id="site-message" role="status"></span></div>
@@ -53,7 +54,7 @@ function settingsMarkup() {
     <form class="pg-card" id="timer-form">
       <h2>Pomodoro durations</h2><p>Choose your focus and break lengths.</p>
       <fieldset class="pg-fields" disabled><div class="pg-duration-grid">
-        ${timerFields.map(([key, title]) => `<label class="pg-field">${title}<span class="pg-unit"><input name="${key}" type="number" min="1" max="180" required step="1" inputmode="numeric" aria-label="${title} duration in minutes"><span>min</span></span></label>`).join('')}
+        ${timerFields.map(([key, title]) => `<label class="pg-field">${title}<span class="pg-unit"><input name="${key}" type="number" min="1" max="${key === 'focus_mode' ? 720 : 180}" required step="1" inputmode="numeric" aria-label="${title} duration in minutes"><span>min</span></span></label>`).join('')}
       </div><div class="pg-actions"><button class="pg-primary" type="submit" disabled>Save durations</button><span class="pg-message" role="status"></span></div></fieldset>
     </form>
     <form id="preferences-form">
@@ -69,14 +70,16 @@ function settingsMarkup() {
       </section>
       <section class="pg-card"><h2>Window behavior</h2><p>These controls apply to daily limits and manual app restrictions.</p>
         <label class="pg-field pg-strategy">When an app is restricted<select name="strategy"><option value="auto">Automatic for this desktop</option><option value="hide">Hide windows</option><option value="minimize">Minimize windows</option></select></label>
+        <p id="strategy-warning" class="pg-message pg-error" role="status" hidden></p>
         <label class="pg-check"><input name="unblock" type="checkbox">Restore windows when a restriction ends</label>
         <label class="pg-check"><input name="shutdown" type="checkbox">Restore windows when aw-limiter stops</label>
       </section>
       <div class="pg-actions"><button class="pg-primary" type="submit" disabled>Save preferences</button><span class="pg-message" role="status"></span></div>
+      <p class="pg-message" id="prefs-conflict" role="status" hidden></p>
     </fieldset></form>
     <details class="pg-card pg-diagnostics"><summary>Diagnostics ${icon('chevron')}</summary>
       <dl class="pg-diagnostic-list"></dl>
-      <div class="pg-manual"><div><h3>Manual Focus</h3><p>Close selected apps independently of the timer.</p></div>
+      <div class="pg-manual"><div><h3>Manual Focus</h3><p id="manual-hint">Restrict selected apps and websites independently of the timer.</p></div>
         <button class="pg-quiet" id="manual-focus" type="button" disabled>Turn on</button></div><p class="pg-message" id="manual-message" role="status"></p>
     </details>`;
 }
@@ -103,7 +106,9 @@ export function createPages({ distractions, settings, api, refresh, navigate }) 
   let policy = null;
   let policyAvailable = false;
   let timer = null;
-  let prefsDirty = false;
+  const prefsEdits = new Set();
+  const draftRevisions = new Map();
+  const reviewRequired = new Map();
   let timerDirty = false;
   let applying = false;
   let configuring = false;
@@ -111,62 +116,96 @@ export function createPages({ distractions, settings, api, refresh, navigate }) 
   let timerSignature = '';
   let catalogSignature = '';
   let websiteUsage = null;
+  let websitesVisible = false;
   let websiteLoadedAt = 0;
   let websitePending = false;
-  let siteSignature = '';
+  let websiteUsageIndex = new Map();
+  const addedSites = new Set();
   const siteEdits = new Map();
-  const siteRows = app('#site-rows');
+  const siteRows = new Map();
+  const siteList = app('#site-rows');
   const siteMessage = app('#site-message');
   const saveSites = app('#save-sites');
 
+  function makeSiteRow(host) {
+    const node = document.createElement('div');
+    node.className = 'pg-site-row';
+    node.innerHTML = `<label class="pg-site-name"><input type="checkbox"><span></span><small></small></label>
+      <label class="pg-site-limit">Limit / day <input type="number" min="1" step="1" placeholder="Off"></label>`;
+    const toggle = node.querySelector('[type="checkbox"]');
+    const input = node.querySelector('[type="number"]');
+    const usage = node.querySelector('small');
+    node.querySelector('span').textContent = host;
+    toggle.setAttribute('aria-label', `Block ${host} during Focus`);
+    input.setAttribute('aria-label', `${host} daily limit in minutes`);
+    toggle.addEventListener('change', () => editSite(host, {focus: toggle.checked}));
+    input.addEventListener('input', () => editSite(host, {limitMinutes: input.value, invalid: !input.validity.valid}));
+    return {node, toggle, input, usage};
+  }
+
+  function editSite(host, change) {
+    if (!policy) return;
+    const draft = {...siteEdits.get(host), ...change};
+    const touched = [];
+    if (change.focus !== undefined) touched.push(`${host}:focus`);
+    if (change.limitMinutes !== undefined) touched.push(`${host}:limit`);
+    captureDraft('sites', touched);
+    if (draft.focus === (policy.focus_sites ?? []).includes(host)) delete draft.focus;
+    if (!draft.invalid && draft.limitMinutes === String((policy.daily_site_limits?.[host] ?? 0) / 60 || '')) delete draft.limitMinutes;
+    if (!draft.invalid) delete draft.invalid;
+    if (Object.keys(draft).length) {
+      siteEdits.set(host, draft);
+    } else siteEdits.delete(host);
+    if (!siteEdits.size) draftRevisions.delete('sites');
+    const siteReview = reviewRequired.get('sites');
+    message(siteMessage, draft.invalid ? 'Enter a positive whole number of minutes, or leave the limit empty.' : siteReview?.size ? `Review the latest saved values shown on the rows and edit each affected field (${siteReview.size} left).` : siteEdits.size ? 'Unsaved changes' : '', Boolean(draft.invalid));
+    renderSites();
+    renderDiagnostics();
+  }
+
   function renderSites() {
     if (!policy) { saveSites.disabled = true; return; }
-    const hosts = websiteHosts(websiteUsage?.sites ?? [], policy.focus_sites ?? [], policy.daily_site_limits ?? {}, siteEdits);
-    const signature = JSON.stringify([hosts, policy.focus_sites, policy.daily_site_limits, [...siteEdits], websiteUsage, applying, policyAvailable]);
-    if (signature === siteSignature) {
-      saveSites.disabled = !siteEdits.size || applying;
-      return;
+    const selected = new Set(policy.focus_sites ?? []);
+    const blocked = new Set(status?.website_budget_blocked ?? []);
+    const hosts = websiteHosts(websiteUsage?.sites ?? [], selected, policy.daily_site_limits ?? {}, addedSites, siteEdits);
+    const bridgeIssue = websiteEnforcementLabel(status);
+    const known = new Set(hosts);
+    for (const [host, row] of siteRows) {
+      if (!known.has(host)) { row.node.remove(); siteRows.delete(host); }
     }
-    siteSignature = signature;
-    const rows = hosts.map((host) => {
-      const savedLimit = policy.daily_site_limits?.[host] ? String(policy.daily_site_limits[host] / 60) : '';
-      const edit = siteEdits.get(host) ?? {};
-      const selected = edit.focus ?? (policy.focus_sites ?? []).includes(host);
-      const minutes = edit.limitMinutes ?? savedLimit;
-      const used = usageForWebsiteHost(websiteUsage?.sites ?? [], host, Boolean(websiteUsage?.available));
-      const row = document.createElement('div');
-      row.className = 'pg-site-row';
-      const label = document.createElement('label');
-      label.className = 'pg-site-name';
-      const toggle = document.createElement('input');
-      toggle.type = 'checkbox'; toggle.checked = selected;
-      toggle.disabled = applying;
-      toggle.setAttribute('aria-label', `Block ${host} during Focus`);
-      toggle.addEventListener('change', () => { siteEdits.set(host, { ...siteEdits.get(host), focus: toggle.checked }); renderSites(); });
-      const name = document.createElement('span'); name.textContent = host;
-      const usage = document.createElement('small'); usage.textContent = Number.isFinite(used) ? `${Math.floor(used / 60)} min today` : 'No ActivityWatch data';
-      label.append(toggle, name, usage);
-      const limit = document.createElement('label'); limit.className = 'pg-site-limit'; limit.textContent = 'Limit / day';
-      const input = document.createElement('input'); input.type = 'number'; input.min = '1'; input.step = '1'; input.placeholder = 'Off'; input.value = minutes;
-      input.disabled = applying;
-      input.setAttribute('aria-label', `${host} daily limit in minutes`);
-      input.addEventListener('input', () => { siteEdits.set(host, { ...siteEdits.get(host), limitMinutes: input.value }); saveSites.disabled = !siteEdits.size || !policyAvailable; });
-      limit.append(input); row.append(label, limit); return row;
-    });
-    siteRows.replaceChildren(...rows);
-    const bridge = websiteUsage?.extension_connected ? 'Brave extension connected' : 'Brave extension not connected';
-    app('#site-source').textContent = websiteUsage?.available
-      ? `${bridge} · ActivityWatch Brave foreground time, excluding AFK`
-      : `${bridge} · ${websiteUsage?.error || 'Loading websites from ActivityWatch…'}`;
-    saveSites.disabled = !siteEdits.size || applying || !policyAvailable;
+    for (const [index, host] of hosts.entries()) {
+      const row = siteRows.get(host) ?? makeSiteRow(host);
+      siteRows.set(host, row);
+      const draft = siteEdits.get(host);
+      const limit = policy.daily_site_limits?.[host];
+      const minutes = draft?.limitMinutes ?? (limit ? String(limit / 60) : '');
+      const used = websiteUsageIndex.get(host) ?? 0;
+      row.toggle.checked = draft?.focus ?? selected.has(host);
+      row.toggle.disabled = row.input.disabled = applying || !policyAvailable;
+      row.input.setAttribute('aria-invalid', String(Boolean(draft?.invalid)));
+      if (row.input.value !== minutes && document.activeElement !== row.input) row.input.value = minutes;
+      const detail = [websiteUsage?.available ? `${Math.floor(used / 60)} min today` : 'No ActivityWatch data'];
+      if (blocked.has(host)) detail.push(bridgeIssue ? 'Daily limit reached' : 'Daily limit reached · blocked');
+      const review = reviewRequired.get('sites');
+      if (review?.has(`${host}:focus`)) detail.push(`Latest saved Focus: ${(policy.focus_sites ?? []).includes(host) ? 'selected' : 'off'}`);
+      if (review?.has(`${host}:limit`)) detail.push(`Latest saved limit: ${limit ? `${limit / 60} min/day` : 'off'}`);
+      const label = detail.join(' · ');
+      if (row.usage.textContent !== label) row.usage.textContent = label;
+      if (siteList.children[index] !== row.node) siteList.insertBefore(row.node, siteList.children[index] ?? null);
+    }
+    message(app('#site-bridge'), status ? bridgeIssue || 'Brave website rules are up to date.' : 'Brave status unavailable.', status?.website_enforcement?.state === 'failed');
+    message(app('#site-source'), websiteUsage?.available ? 'ActivityWatch Brave foreground time, excluding time away.' : websiteUsage?.error || 'Loading websites from ActivityWatch…');
+    saveSites.disabled = !siteEdits.size || applying || !policyAvailable || [...siteEdits.values()].some(draft => draft.invalid) || Boolean(reviewRequired.get('sites')?.size);
   }
 
   async function loadWebsites() {
-    if (websitePending || Date.now() - websiteLoadedAt < 60000) return;
+    if (!websitesVisible || websitePending || Date.now() - websiteLoadedAt < 60000) return;
     websitePending = true;
     try { websiteUsage = await api('/api/websites'); }
     catch (error) { websiteUsage = { error: error.message, sites: [] }; }
-    websiteLoadedAt = Date.now(); websitePending = false; renderSites();
+    websiteUsageIndex = indexWebsiteUsage(websiteUsage?.sites ?? []);
+    websiteLoadedAt = Date.now(); websitePending = false;
+    if (websitesVisible) renderSites();
   }
   let rowId = 0;
 
@@ -184,17 +223,15 @@ export function createPages({ distractions, settings, api, refresh, navigate }) 
 
   function renderForms() {
     const signature = JSON.stringify([policy?.settings, policy?.retain_api_key]);
-    if (policy && !prefsDirty && signature !== settingsSignature) {
+    if (policy && signature !== settingsSignature) {
       const normalized = normalizePolicy({ version: 1, settings: policy.settings }, []);
       const { activitywatch: aw, enforcement } = normalized.settings;
-      fields.url.value = aw.base_url;
-      fields.windowBucket.value = aw.window_bucket;
-      fields.afkBucket.value = aw.afk_bucket;
-      fields.apiKey.value = '';
-      fields.clearKey.checked = false;
-      fields.strategy.value = enforcement.strategy;
-      fields.unblock.checked = enforcement.restore_on_unblock;
-      fields.shutdown.checked = enforcement.restore_on_shutdown;
+      const values = {url: aw.base_url, windowBucket: aw.window_bucket, afkBucket: aw.afk_bucket, apiKey: '',
+        clearKey: false, strategy: enforcement.strategy, unblock: enforcement.restore_on_unblock, shutdown: enforcement.restore_on_shutdown};
+      for (const [name, value] of Object.entries(values)) {
+        const field = fields[name];
+        if (!prefsEdits.has(name)) field[field.type === 'checkbox' ? 'checked' : 'value'] = value;
+      }
       settingsSignature = signature;
       keyHint();
     }
@@ -203,26 +240,52 @@ export function createPages({ distractions, settings, api, refresh, navigate }) 
       for (const [name] of timerFields) timerInput[name].value = timer.durations[name];
       timerSignature = durations;
     }
+    for (const option of fields.strategy.options) {
+      option.disabled = option.value !== 'auto' && !status?.capabilities?.[option.value];
+    }
+    const strategyUnsupported = Boolean(fields.strategy.selectedOptions[0]?.disabled);
+    const warning = pref('#strategy-warning');
+    warning.hidden = !strategyUnsupported;
+    message(warning, strategyUnsupported ? 'The saved window action is unavailable on this desktop. Choose a supported action.' : '', strategyUnsupported);
     prefs.querySelector('fieldset').disabled = applying || !status || !policy || !policyAvailable;
-    prefs.querySelector('button').disabled = !prefsDirty || !policyAvailable;
+    prefs.querySelector('button').disabled = !prefsEdits.size || !policyAvailable || strategyUnsupported || Boolean(reviewRequired.get('preferences')?.size);
     timerForm.querySelector('fieldset').disabled = configuring || !timer?.durations;
     timerForm.querySelector('button').disabled = !timerDirty;
+    const preferenceReview = reviewRequired.get('preferences');
+    const settings = policy?.settings ?? {};
+    const latest = {
+      url: settings.activitywatch?.base_url,
+      windowBucket: settings.activitywatch?.window_bucket,
+      afkBucket: settings.activitywatch?.afk_bucket,
+      strategy: settings.enforcement?.strategy,
+      unblock: settings.enforcement?.restore_on_unblock ? 'restore' : 'leave hidden',
+      shutdown: settings.enforcement?.restore_on_shutdown ? 'restore' : 'leave hidden',
+      apiKey: policy?.retain_api_key ? 'saved' : 'not saved',
+      clearKey: policy?.retain_api_key ? 'saved' : 'not saved',
+    };
+    const values = [...(preferenceReview ?? [])].map(name => `${name}: ${latest[name] ?? 'not set'}`);
+    message(pref('#prefs-conflict'), values.length ? `Latest saved values — ${values.join(' · ')}. Edit each field to confirm your changes.` : '');
   }
 
   function renderDiagnostics() {
     const manual = Boolean(status?.manual_focus_enabled);
-    const appsSelected = Boolean(policy?.focus_apps?.length);
-    const sitesSelected = Boolean(policy?.focus_sites?.length);
-    const appReady = !appsSelected || (status?.backend_healthy && status?.enforcement_available && policyMatchesStatus(policy, status));
-    const siteReady = !sitesSelected || Boolean(websiteUsage?.extension_connected);
+    const issue = edits.size || siteEdits.size ? 'Save distraction changes before starting Focus.' : focusStartIssue(policyAvailable ? policy : null, status, {requireTargets: true});
     const button = pref('#manual-focus');
     button.textContent = manual ? 'Turn off' : 'Turn on';
-    button.disabled = applying || !status || (!manual && ((!appsSelected && !sitesSelected) || !appReady || !siteReady || edits.size > 0 || siteEdits.size > 0));
+    button.disabled = applying || !status || (!manual && Boolean(issue));
+    const hint = manual && (timer?.focus_mode?.phase === 'running' || (timer?.mode === 'focus' && timer?.phase === 'running'))
+      ? 'A running timer will keep its Focus restrictions when Manual Focus ends.'
+      : !manual && issue ? issue : 'Restrict selected apps and websites independently of the timer.';
+    message(pref('#manual-hint'), hint);
+    const monitor = (enabled, healthy) => !status ? 'Unavailable' : !enabled ? 'No limits configured' : healthy ? 'Monitoring' : 'Waiting for ActivityWatch';
     const values = [
       ['Daemon', status?.daemon_running ? 'Connected' : 'Unavailable'],
       ['Desktop backend', status ? `${status.backend} · ${status.backend_healthy ? 'Healthy' : 'Unavailable'}` : 'Unavailable'],
       ['Window enforcement', status?.enforcement_available ? 'Available' : 'Unavailable'],
-      ['Daily limits', !status ? 'Unavailable' : !status.budget_monitor_enabled ? 'No limits configured' : status.budget_monitor_healthy ? 'Monitoring' : 'Waiting for ActivityWatch'],
+      ['Close windows during Focus', status?.focus_enforcement_available ? 'Available' : 'Unavailable'],
+      ['Application limits', monitor(status?.budget_monitor_enabled, status?.budget_monitor_healthy)],
+      ['Website limits', monitor(status?.website_budget_enabled, status?.website_budget_healthy)],
+      ['Brave website rules', status ? websiteEnforcementLabel(status) || 'Applied' : 'Unavailable'],
     ];
     if (status?.focus_error) values.push(['Focus error', status.focus_error]);
     const target = pref('.pg-diagnostic-list');
@@ -320,6 +383,8 @@ export function createPages({ distractions, settings, api, refresh, navigate }) 
         restricted.has(key) ? 'Restricted now' : profile.running ? 'Running' : profile.installed ? 'Installed' : 'Saved app',
         minutes ? `${minutes} min/day` : '',
         !profile.aliases?.length ? 'No unique identifier' : '',
+        ...(reviewRequired.get('apps')?.has(`${key}:focus`) ? [`Latest saved Focus: ${(policy?.focus_apps ?? []).includes(key) ? 'selected' : 'off'}`] : []),
+        ...(reviewRequired.get('apps')?.has(`${key}:limit`) ? [`Latest saved limit: ${policy?.daily_limits?.[key] ? `${policy.daily_limits[key] / 60} min/day` : 'off'}`] : []),
       ].filter(Boolean).join(' · ');
       if (row.sub.textContent !== subtitle) row.sub.textContent = subtitle;
       const matchesFilter = filter === 'all' || (filter === 'running' && profile.running) ||
@@ -337,19 +402,25 @@ export function createPages({ distractions, settings, api, refresh, navigate }) 
     list.hidden = !visible;
     app('#selection-total').textContent = `${selected.size} selected`;
     app('#refresh-apps').disabled = applying || !status;
-    saveApps.disabled = applying || !status || !policy || !policyAvailable || !edits.size;
+    saveApps.disabled = applying || !status || !policy || !policyAvailable || !edits.size || Boolean(reviewRequired.get('apps')?.size);
     for (const button of distractions.querySelectorAll('[data-filter]')) button.setAttribute('aria-pressed', String(button.dataset.filter === filter));
   }
 
   function edit(key, change) {
     const draft = { ...edits.get(key), ...change };
     const seconds = policy?.daily_limits?.[key];
+    const touched = [];
+    if (change.focus !== undefined) touched.push(`${key}:focus`);
+    if (change.limitMinutes !== undefined) touched.push(`${key}:limit`);
+    captureDraft('apps', touched);
     if (draft.focus === (policy?.focus_apps ?? []).includes(key)) delete draft.focus;
     if (!draft.invalid && draft.limitMinutes === (seconds ? String(seconds / 60) : '')) delete draft.limitMinutes;
     if (!draft.invalid) delete draft.invalid;
     if (Object.keys(draft).length) edits.set(key, draft);
     else edits.delete(key);
-    message(appMessage, edits.size ? 'Unsaved changes' : '');
+    if (!edits.size) draftRevisions.delete('apps');
+    const appReview = reviewRequired.get('apps');
+    message(appMessage, appReview?.size ? `Review the latest saved values shown on the rows and edit each affected field (${appReview.size} left).` : edits.size ? 'Unsaved changes' : '');
     if (filter === 'selected' && change.focus === false) app('[data-filter="selected"]').focus();
     renderApps();
     renderDiagnostics();
@@ -369,32 +440,76 @@ export function createPages({ distractions, settings, api, refresh, navigate }) 
     renderApps();
     renderForms();
     renderDiagnostics();
-    renderSites();
-    void loadWebsites();
+    if (websitesVisible) {
+      renderSites();
+      void loadWebsites();
+    }
+  }
+
+  function showDistractions(visible) {
+    websitesVisible = visible;
+    if (visible) {
+      renderSites();
+      void loadWebsites();
+    }
+  }
+
+  function captureDraft(kind, touched = []) {
+    if (!draftRevisions.has(kind) && Number.isSafeInteger(policy?.revision)) draftRevisions.set(kind, policy.revision);
+    const pending = reviewRequired.get(kind);
+    if (!pending) return;
+    for (const field of touched) pending.delete(field);
+    if (!pending.size) reviewRequired.delete(kind);
+  }
+
+  async function putPolicy(kind, next, retain) {
+    const revision = draftRevisions.get(kind);
+    if (!Number.isSafeInteger(revision)) throw new Error('Review the latest saved values and edit every changed field before saving.');
+    try {
+      policy = await api('/api/policy', {method: 'PUT', body: {...next, retain_api_key: retain, expected_revision: revision}});
+    } catch (error) {
+      if (error.status !== 409) throw error;
+      draftRevisions.delete(kind);
+      const current = await refresh();
+      if (!current?.policyAvailable || !Number.isSafeInteger(current.policy?.revision)) {
+        throw new Error('Settings changed elsewhere. The latest settings could not be loaded. Your edits are still here.');
+      }
+      policy = current.policy;
+      const fields = kind === 'apps'
+        ? [...edits].flatMap(([key, draft]) => [
+          ...(draft.focus !== undefined ? [`${key}:focus`] : []),
+          ...(draft.limitMinutes !== undefined ? [`${key}:limit`] : []),
+        ])
+        : kind === 'sites'
+          ? [...siteEdits].flatMap(([host, draft]) => [
+            ...(draft.focus !== undefined ? [`${host}:focus`] : []),
+            ...(draft.limitMinutes !== undefined ? [`${host}:limit`] : []),
+          ])
+          : [...prefsEdits];
+      if (fields.length) reviewRequired.set(kind, new Set(fields));
+      else reviewRequired.delete(kind);
+      throw new Error('Settings changed elsewhere. Your edits are kept; review the latest saved values shown on this page and edit each changed field to confirm.');
+    }
+    draftRevisions.delete(kind);
+    reviewRequired.delete(kind);
   }
 
   app('#site-add-form').addEventListener('submit', (event) => {
     event.preventDefault();
     const input = app('#site-host');
     try {
-      const normalized = normalizePolicy({ version: 1, focus_sites: [input.value] }, status?.app_profiles ?? []).focus_sites[0];
-      siteEdits.set(normalized, siteEdits.get(normalized) ?? { focus: false, limitMinutes: '' });
-      input.value = ''; renderSites();
+      if (!policyAvailable) throw new Error('Website settings are unavailable.');
+      const [host] = normalizePolicy({version: 1, focus_sites: [input.value]}, []).focus_sites;
+      if (!siteRows.has(host)) addedSites.add(host);
+      input.value = '';
+      renderSites();
+      siteRows.get(host)?.toggle.focus();
+      message(siteMessage, siteEdits.size ? 'Unsaved changes' : '');
     } catch (error) { message(siteMessage, error.message, true); }
   });
   saveSites.addEventListener('click', () => policyAction(siteMessage, async () => {
-    const focusSites = new Set(policy.focus_sites ?? []);
-    const limits = { ...(policy.daily_site_limits ?? {}) };
-    for (const [host, edit] of siteEdits) {
-      if (edit.focus === true) focusSites.add(host);
-      if (edit.focus === false) focusSites.delete(host);
-      if (edit.limitMinutes !== undefined) {
-        const seconds = minutesToSeconds(edit.limitMinutes.trim());
-        if (seconds === null) delete limits[host]; else limits[host] = seconds;
-      }
-    }
-    const next = normalizePolicy({ ...policy, focus_sites: [...focusSites], daily_site_limits: limits }, status?.app_profiles ?? []);
-    policy = await api('/api/policy', { method: 'PUT', body: { ...next, retain_api_key: Boolean(policy.retain_api_key) } });
+    const next = normalizePolicy(applySiteEdits(policy, siteEdits), status.app_profiles);
+    await putPolicy('sites', next, Boolean(policy.retain_api_key));
     siteEdits.clear(); message(siteMessage, 'Website rules saved.'); await refresh();
   }));
 
@@ -429,7 +544,7 @@ export function createPages({ distractions, settings, api, refresh, navigate }) 
       }
     }
     const next = normalizePolicy(applyAppEdits(policy, edits), status.app_profiles);
-    policy = await api('/api/policy', { method: 'PUT', body: { ...next, retain_api_key: Boolean(policy.retain_api_key) } });
+    await putPolicy('apps', next, Boolean(policy.retain_api_key));
     edits.clear();
     message(appMessage, 'Changes saved.');
     await refresh();
@@ -448,27 +563,44 @@ export function createPages({ distractions, settings, api, refresh, navigate }) 
   }
 
   prefs.addEventListener('input', (event) => {
-    prefsDirty = true;
-    if (event.target === fields.apiKey && fields.apiKey.value.trim()) fields.clearKey.checked = false;
-    if (event.target === fields.clearKey && fields.clearKey.checked) fields.apiKey.value = '';
+    prefsEdits.add(event.target.name);
+    const touched = [event.target.name];
+    if (event.target === fields.apiKey && fields.apiKey.value.trim()) {
+      fields.clearKey.checked = false;
+      prefsEdits.add('clearKey');
+      touched.push('clearKey');
+    }
+    if (event.target === fields.clearKey && fields.clearKey.checked) {
+      fields.apiKey.value = '';
+      prefsEdits.add('apiKey');
+      touched.push('apiKey');
+    }
+    captureDraft('preferences', touched);
     keyHint();
-    message(prefs.querySelector('.pg-message'), 'Unsaved changes');
+    const preferenceReview = reviewRequired.get('preferences');
+    message(prefs.querySelector('.pg-message'), preferenceReview?.size ? `Review the latest saved values below and edit each affected field (${preferenceReview.size} left).` : 'Unsaved changes');
     renderForms();
   });
   prefs.addEventListener('submit', (event) => {
     event.preventDefault();
     const target = prefs.querySelector('.pg-message');
     policyAction(target, async () => {
+      const saved = policy.settings;
+      const value = (name, fallback) => prefsEdits.has(name) ? fields[name].value : fallback;
+      const checked = (name, fallback) => prefsEdits.has(name) ? fields[name].checked : fallback;
+      const clearKey = checked('clearKey', false);
       const next = normalizePolicy({ ...policy, settings: {
-        activitywatch: { base_url: fields.url.value, window_bucket: fields.windowBucket.value,
-          afk_bucket: fields.afkBucket.value, api_key: fields.clearKey.checked ? null : fields.apiKey.value },
-        enforcement: { strategy: fields.strategy.value, restore_on_unblock: fields.unblock.checked,
-          restore_on_shutdown: fields.shutdown.checked },
+        activitywatch: { base_url: value('url', saved.activitywatch?.base_url),
+          window_bucket: value('windowBucket', saved.activitywatch?.window_bucket),
+          afk_bucket: value('afkBucket', saved.activitywatch?.afk_bucket), api_key: clearKey ? null : value('apiKey', null) },
+        enforcement: { strategy: value('strategy', saved.enforcement?.strategy),
+          restore_on_unblock: checked('unblock', saved.enforcement?.restore_on_unblock),
+          restore_on_shutdown: checked('shutdown', saved.enforcement?.restore_on_shutdown) },
       } }, status.app_profiles);
-      const retain = Boolean(policy.retain_api_key && !fields.clearKey.checked &&
+      const retain = Boolean(policy.retain_api_key && !clearKey &&
         next.settings.activitywatch.base_url === policy.settings.activitywatch.base_url);
-      policy = await api('/api/policy', {method: 'PUT', body: { ...next, retain_api_key: retain }});
-      prefsDirty = false;
+      await putPolicy('preferences', next, retain);
+      prefsEdits.clear();
       settingsSignature = '';
       message(target, 'Preferences saved.');
       await refresh();
@@ -487,7 +619,6 @@ export function createPages({ distractions, settings, api, refresh, navigate }) 
     const target = timerForm.querySelector('.pg-message');
     try {
       const durations = Object.fromEntries(timerFields.map(([key]) => [key, Number(timerInput[key].value)]));
-      durations.focus_mode = timer?.durations.focus_mode ?? 60;
       timer = await api('/api/timer', {method: 'POST', body: {action: 'configure', ...durations}});
       timerDirty = false;
       timerSignature = '';
@@ -534,5 +665,5 @@ export function createPages({ distractions, settings, api, refresh, navigate }) 
     app('[data-filter="selected"]').focus();
   }
 
-  return { update, editLimit, showSelected, websiteBridgeConnected: () => Boolean(websiteUsage?.extension_connected) };
+  return { update, editLimit, showSelected, showDistractions, hasUnsavedDistractions: () => Boolean(edits.size || siteEdits.size) };
 }

@@ -1,5 +1,9 @@
-use std::collections::BTreeMap;
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet},
+};
 
+use chrono::{DateTime, TimeDelta};
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -96,14 +100,30 @@ impl ActivityWatchClient {
     }
 
     pub async fn status(&self) -> Result<ActivityWatchStatus> {
-        let info: ActivityWatchInfo = self.get_json("api/0/info").await?;
-        let buckets: BTreeMap<String, BucketMetadata> = self.get_json("api/0/buckets/").await?;
-        let window_bucket = select_window_bucket(&buckets, &info.hostname, &self.window_bucket)?;
-        let afk_bucket = select_afk_bucket(&buckets, &info.hostname, &self.afk_bucket)?;
-        let web_buckets = select_web_buckets(&buckets, &info.hostname);
+        let (info, buckets) =
+            tokio::try_join!(self.get_json("api/0/info"), self.get_json("api/0/buckets/"))?;
+        self.resolve_status(info, &buckets)
+    }
+
+    fn resolve_status(
+        &self,
+        info: ActivityWatchInfo,
+        buckets: &BTreeMap<String, BucketMetadata>,
+    ) -> Result<ActivityWatchStatus> {
+        let window_bucket = select_window_bucket(buckets, &info.hostname, &self.window_bucket)?;
+        let hostname = buckets
+            .get(&window_bucket)
+            .and_then(bucket_hostname)
+            .ok_or_else(|| {
+                Error::ActivityWatchResponse(format!(
+                    "window bucket `{window_bucket}` has no device hostname; matching AFK and web buckets is unsafe"
+                ))
+            })?;
+        let afk_bucket = select_afk_bucket(buckets, hostname, &self.afk_bucket)?;
+        let web_buckets = select_web_buckets(buckets, hostname);
         Ok(ActivityWatchStatus {
             server_url: self.base_url.to_string(),
-            hostname: info.hostname,
+            hostname: hostname.to_owned(),
             version: info.version,
             window_bucket,
             afk_bucket,
@@ -155,11 +175,15 @@ impl ActivityWatchClient {
                 "aw-watcher-web bucket (web.tab.current)".into(),
             ));
         }
+        let (start_micros, end_micros) = parse_usage_bounds(start, end)?;
         let query =
             build_website_usage_query(&status.web_buckets, &status.window_bucket, afk, start, end)?;
         let periods: Vec<Vec<ActivityWatchEvent>> = self.post_json("api/0/query/", &query).await?;
         let events = periods.into_iter().flatten().collect::<Vec<_>>();
-        Ok((status, aggregate_website_usage(&events)))
+        Ok((
+            status,
+            website_usage_within(&events, start_micros, end_micros),
+        ))
     }
 
     async fn get_json<T: for<'de> Deserialize<'de>>(&self, path: &str) -> Result<T> {
@@ -252,33 +276,24 @@ pub fn select_window_bucket(
         };
     }
 
-    let mut candidates = buckets
+    let candidates: Vec<_> = buckets
         .iter()
-        .filter(|(_, metadata)| is_activitywatch_window_watcher(metadata))
+        .filter(|(_, metadata)| is_window_bucket(metadata))
+        .collect();
+    let selected = candidates
+        .iter()
+        .copied()
+        .filter(|(_, metadata)| same_device(metadata, hostname))
         .collect::<Vec<_>>();
-    // Older or third-party window watchers may use a different client name,
-    // while still reporting the standard currentwindow bucket type. Only use
-    // that broader signal when no canonical AW window watcher bucket exists.
-    if candidates.is_empty() {
-        candidates = buckets
-            .iter()
-            .filter(|(_, metadata)| metadata.bucket_type.eq_ignore_ascii_case("currentwindow"))
-            .collect();
+    // Prefer a watcher on the server's own device. A lone known remote
+    // window bucket is also usable, provided all linked buckets follow it.
+    if selected.is_empty() {
+        return Err(Error::ActivityWatchBucketNotFound(
+            "a local window watcher for auto selection".into(),
+        ));
     }
-    let local = candidates
-        .iter()
-        .filter(|(_, metadata)| metadata.hostname.as_deref() == Some(hostname))
-        .collect::<Vec<_>>();
-    let selected = match local.as_slice() {
-        [(bucket_id, _)] => *bucket_id,
-        [] => match candidates.as_slice() {
-            [(bucket_id, _)] => *bucket_id,
-            [] => return Err(Error::ActivityWatchBucketNotFound("auto".into())),
-            _ => return Err(Error::ActivityWatchBucketAmbiguous),
-        },
-        _ => return Err(Error::ActivityWatchBucketAmbiguous),
-    };
-    Ok(selected.clone())
+    prefer_standard_watcher(&selected, is_activitywatch_window_watcher)?
+        .ok_or_else(|| Error::ActivityWatchBucketNotFound("auto".into()))
 }
 
 pub fn select_afk_bucket(
@@ -288,35 +303,47 @@ pub fn select_afk_bucket(
 ) -> Result<Option<String>> {
     if requested != "auto" {
         return match buckets.get(requested) {
-            Some(metadata) if is_afk_bucket(metadata) => Ok(Some(requested.to_owned())),
+            Some(metadata) if is_afk_bucket(metadata) && same_device(metadata, hostname) => {
+                Ok(Some(requested.to_owned()))
+            }
+            Some(metadata) if is_afk_bucket(metadata) => Err(Error::Config(format!(
+                "ActivityWatch AFK bucket `{requested}` must belong to window device `{hostname}`"
+            ))),
             _ => Err(Error::ActivityWatchBucketNotFound(requested.to_owned())),
         };
     }
 
-    let mut candidates = buckets
+    let local = buckets
         .iter()
-        .filter(|(_, metadata)| is_activitywatch_afk_watcher(metadata))
+        .filter(|(_, metadata)| is_afk_bucket(metadata) && same_device(metadata, hostname))
         .collect::<Vec<_>>();
-    if candidates.is_empty() {
-        candidates = buckets
-            .iter()
-            .filter(|(_, metadata)| metadata.bucket_type.eq_ignore_ascii_case("afkstatus"))
-            .collect();
+    prefer_standard_watcher(&local, is_activitywatch_afk_watcher)
+}
+
+fn prefer_standard_watcher(
+    candidates: &[(&String, &BucketMetadata)],
+    is_standard: fn(&BucketMetadata) -> bool,
+) -> Result<Option<String>> {
+    let mut standard = candidates
+        .iter()
+        .filter(|(_, metadata)| is_standard(metadata));
+    match (standard.next(), standard.next(), candidates) {
+        (Some((id, _)), None, _) | (None, None, [(id, _)]) => Ok(Some((*id).clone())),
+        (None, None, []) => Ok(None),
+        _ => Err(Error::ActivityWatchBucketAmbiguous),
     }
-    let local = candidates
-        .iter()
-        .filter(|(_, metadata)| metadata.hostname.as_deref() == Some(hostname))
-        .collect::<Vec<_>>();
-    let selected = match local.as_slice() {
-        [(bucket_id, _)] => *bucket_id,
-        [] => match candidates.as_slice() {
-            [(bucket_id, _)] => *bucket_id,
-            [] => return Ok(None),
-            _ => return Err(Error::ActivityWatchBucketAmbiguous),
-        },
-        _ => return Err(Error::ActivityWatchBucketAmbiguous),
-    };
-    Ok(Some(selected.clone()))
+}
+
+fn bucket_hostname(metadata: &BucketMetadata) -> Option<&str> {
+    metadata
+        .hostname
+        .as_deref()
+        .map(str::trim)
+        .filter(|hostname| !hostname.is_empty() && !hostname.eq_ignore_ascii_case("unknown"))
+}
+
+fn same_device(metadata: &BucketMetadata, hostname: &str) -> bool {
+    bucket_hostname(metadata).is_some_and(|candidate| candidate.eq_ignore_ascii_case(hostname))
 }
 
 pub fn select_web_buckets(
@@ -326,8 +353,7 @@ pub fn select_web_buckets(
     let local_web_buckets = buckets
         .iter()
         .filter(|(_, meta)| {
-            meta.bucket_type.eq_ignore_ascii_case("web.tab.current")
-                && meta.hostname.as_deref() == Some(hostname)
+            meta.bucket_type.eq_ignore_ascii_case("web.tab.current") && same_device(meta, hostname)
         })
         .map(|(id, _)| id.clone())
         .collect::<Vec<_>>();
@@ -339,12 +365,9 @@ pub fn select_web_buckets(
     if !brave.is_empty() {
         return brave;
     }
-    // Older aw-watcher-web releases may identify Brave through the generic
-    // Chromium bucket. Match only Brave foreground intervals in the query.
-    local_web_buckets
-        .into_iter()
-        .filter(|id| is_web_bucket_for(id, "chrome"))
-        .collect()
+    // A generic Chromium bucket can contain Chrome events while Brave is
+    // foreground, so it cannot safely support Brave-specific site limits.
+    Vec::new()
 }
 
 fn is_web_bucket_for(id: &str, browser: &str) -> bool {
@@ -382,35 +405,102 @@ fn build_website_usage_query(
         statements.push(format!("web_{index} = split_url_events(web_{index});"));
         statements.push(format!("web_events = concat(web_events, web_{index});"));
     }
-    statements.push("web_events = merge_events_by_keys(web_events, [\"url\"]);".to_owned());
+    // Keep interval boundaries for overlap removal in the client. Merging
+    // by URL here would turn several visits into one synthetic interval.
     statements.push("RETURN = web_events;".to_owned());
     Ok(json!({"timeperiods": [format!("{start}/{end}")], "query": statements}))
 }
 
 pub fn aggregate_website_usage(events: &[ActivityWatchEvent]) -> Vec<WebsiteUsage> {
-    let mut usage = BTreeMap::<String, f64>::new();
+    website_usage_within(events, i64::MIN, i64::MAX)
+}
+
+fn parse_usage_bounds(start: &str, end: &str) -> Result<(i64, i64)> {
+    let parse = |value| {
+        DateTime::parse_from_rfc3339(value)
+            .map(|date| date.timestamp_micros())
+            .map_err(|error| {
+                Error::Config(format!(
+                    "invalid RFC 3339 ActivityWatch query time: {error}"
+                ))
+            })
+    };
+    let (start, end) = (parse(start)?, parse(end)?);
+    if start > end {
+        return Err(Error::Config(
+            "ActivityWatch query start must not be after end".into(),
+        ));
+    }
+    Ok((start, end))
+}
+
+fn website_usage_within(
+    events: &[ActivityWatchEvent],
+    period_start: i64,
+    period_end: i64,
+) -> Vec<WebsiteUsage> {
+    let mut hosts = Vec::new();
+    let mut boundaries = Vec::new();
     for event in events {
-        if !event.duration.is_finite() || event.duration <= 0.0 {
-            continue;
-        }
-        let Some(value) = event.data.get("url").and_then(Value::as_str) else {
+        let Ok(start) = DateTime::parse_from_rfc3339(&event.timestamp) else {
             continue;
         };
-        let Ok(url) = Url::parse(value) else {
+        let Some(duration) = Duration::try_from_secs_f64(event.duration)
+            .ok()
+            .and_then(|duration| TimeDelta::from_std(duration).ok())
+        else {
             continue;
         };
-        if !matches!(url.scheme(), "http" | "https") {
+        let Some(end) = start.checked_add_signed(duration) else {
+            continue;
+        };
+        let source_start = start.timestamp_micros();
+        let start = source_start.max(period_start);
+        let end = end.timestamp_micros().min(period_end);
+        if start >= end {
             continue;
         }
-        if let Some(host) = url.host_str()
-            && let Ok(host) = crate::website::normalize_host(host)
-        {
-            *usage.entry(host).or_default() += event.duration;
+        let host = event
+            .data
+            .get("url")
+            .and_then(Value::as_str)
+            .and_then(|url| Url::parse(url).ok())
+            .filter(|url| matches!(url.scheme(), "http" | "https"))
+            .and_then(|url| crate::website::normalize_host(url.host_str()?).ok());
+        let index = hosts.len();
+        hosts.push(host);
+        // The newest observation wins. For equal timestamps, prefer the
+        // earlier source in the query output (bucket IDs are sorted).
+        let priority = (source_start, Reverse(index));
+        boundaries.push((start, true, priority));
+        boundaries.push((end, false, priority));
+    }
+    boundaries.sort_unstable();
+    let mut active = BTreeSet::<(i64, Reverse<usize>)>::new();
+    let mut previous = boundaries.first().map_or(0, |(time, _, _)| *time);
+    let mut usage = BTreeMap::<&str, f64>::new();
+    for (time, opens, priority) in boundaries {
+        if time > previous {
+            if let Some((_, Reverse(index))) = active.last().copied() {
+                if let Some(host) = hosts[index].as_deref() {
+                    let seconds = (time as i128 - previous as i128) as f64 / 1_000_000.0;
+                    *usage.entry(host).or_default() += seconds;
+                }
+            }
+        }
+        previous = time;
+        if opens {
+            active.insert(priority);
+        } else {
+            active.remove(&priority);
         }
     }
     usage
         .into_iter()
-        .map(|(host, seconds)| WebsiteUsage { host, seconds })
+        .map(|(host, seconds)| WebsiteUsage {
+            host: host.to_owned(),
+            seconds,
+        })
         .collect()
 }
 
@@ -503,7 +593,7 @@ mod tests {
     }
 
     #[test]
-    fn falls_back_to_generic_chromium_bucket_only_when_brave_bucket_is_missing() {
+    fn does_not_use_generic_chromium_bucket_for_brave_site_limits() {
         let buckets = BTreeMap::from([(
             "aw-watcher-web-chrome_local".into(),
             BucketMetadata {
@@ -512,10 +602,7 @@ mod tests {
                 hostname: Some("local".into()),
             },
         )]);
-        assert_eq!(
-            select_web_buckets(&buckets, "local"),
-            vec!["aw-watcher-web-chrome_local"]
-        );
+        assert!(select_web_buckets(&buckets, "local").is_empty());
     }
 
     #[test]
@@ -537,12 +624,12 @@ mod tests {
     fn website_events_aggregate_by_hostname_not_full_url() {
         let events = vec![
             ActivityWatchEvent {
-                timestamp: "".into(),
+                timestamp: "2026-12-04T10:00:00Z".into(),
                 duration: 10.0,
                 data: json!({"url":"https://www.example.org/a?q=1"}),
             },
             ActivityWatchEvent {
-                timestamp: "".into(),
+                timestamp: "2026-12-04T10:00:12Z".into(),
                 duration: 5.0,
                 data: json!({"url":"https://www.example.org/b"}),
             },
@@ -565,6 +652,34 @@ mod tests {
             .expect("query API endpoint should be valid");
 
         assert_eq!(url.path(), "/api/0/query/");
+    }
+
+    #[test]
+    fn overlapping_website_observations_only_charge_one_site_at_a_time() {
+        let event = |time: &str, duration: f64, url: &str| ActivityWatchEvent {
+            timestamp: format!("2026-12-04T10:{time}Z"),
+            duration,
+            data: json!({"url": url}),
+        };
+        let events = [
+            event("00:00", 60.0, "https://example.org/a"),
+            event("00:30", 45.0, "https://example.org/b"),
+            event("00:45", 10.0, "https://example.com/"),
+            event("00:30", 45.0, "https://example.org/b"),
+        ];
+        assert_eq!(
+            aggregate_website_usage(&events),
+            [
+                WebsiteUsage {
+                    host: "example.com".into(),
+                    seconds: 10.0
+                },
+                WebsiteUsage {
+                    host: "example.org".into(),
+                    seconds: 65.0
+                },
+            ],
+        );
     }
 
     #[test]

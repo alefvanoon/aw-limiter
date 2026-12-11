@@ -4,7 +4,7 @@ Backends are not considered runtime-tested until the command paths below are exe
 
 | Desktop/session | Detection | List/focus/events | Restrict/restore | Current status |
 |---|---:|---:|---:|---|
-| i3 on X11 | Passed | Passed | Partial | Release binary detected i3, listed windows, found focus, and started event stream. Focus sent `WM_DELETE_WINDOW` to a disposable xmessage window, which exited. Manual block moved a uniquely identified xterm to the scratchpad, and unblock returned it to its original workspace. A save-confirmation case remains untested. |
+| i3 on X11 | Passed | Passed | Passed | Release binary detected i3, listed windows, found focus, and started event stream. Focus sent `WM_DELETE_WINDOW` to a disposable xmessage window, which exited. Manual block/unblock was exercised with disposable tiled and floating xmessage windows; both returned to their original workspace and layout, outside the scratchpad. A save-confirmation case remains untested. |
 | Sway on Wayland | Pending | Pending | Pending | Adapter implemented and compiled; live session test required, including native Wayland and XWayland close requests |
 | Generic X11 (XFCE/Cinnamon/MATE/Openbox) | — | — | — | Adapter not implemented |
 | KDE Plasma 6 on Wayland | — | — | — | KWin bridge not implemented |
@@ -32,7 +32,7 @@ For each implemented desktop, verify: `desktop detect --json`, windows and focus
 | MV3 extension manifest and service worker | Implemented, not runtime-verified | Applies top-level session DNR redirects with all-site host permission, clears rules on native-host disconnect, and retries with persistent alarm backoff |
 | Native Messaging host and per-user Brave registration | Implemented, compiled | User runs `aw-limiter browser install EXTENSION_ID`; live Brave launch/handshake still needs verification |
 | Focus website rules from dashboard to browser | Unit-tested, not runtime-verified | Rust tests cover focus/daily rule composition and streaming updates; real Brave block and unblock should be tested |
-| ActivityWatch Brave site time and daily limit | Implemented, not live-verified | Prefers a local Brave watcher bucket, falls back to the generic Chromium bucket, and intersects browser events with foreground Brave and non-AFK periods; the local ActivityWatch server could not be contacted from the restricted test environment |
+| ActivityWatch Brave site time and daily limit | Bucket discovery runtime-verified; usage and enforcement pending | The local ActivityWatch 0.14.3 server returned window, AFK, and one Brave web bucket through aw-limiter. Site usage aggregation still needs a live data query and real limit test. Only a local Brave bucket is selected; generic Chromium buckets are intentionally excluded. |
 
 ## ActivityWatch policy checks
 

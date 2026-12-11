@@ -216,6 +216,8 @@ fn status_has_an_explicit_versioned_shape() {
         backend: "i3".into(),
         backend_healthy: true,
         enforcement_available: true,
+        focus_enforcement_available: true,
+        capabilities: Default::default(),
         focus_enabled: false,
         focus_error: None,
         focus_apps: vec!["firefox".into()],
@@ -234,6 +236,9 @@ fn status_has_an_explicit_versioned_shape() {
         budget_monitor_enabled: true,
         budget_monitor_healthy: true,
         budget_blocked: Vec::new(),
+        website_budget_enabled: false,
+        website_budget_healthy: false,
+        website_budget_blocked: Vec::new(),
         updated_at: "2026-12-05T00:00:00Z".into(),
     };
     let value = serde_json::to_value(&status).unwrap();

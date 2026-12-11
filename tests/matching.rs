@@ -17,6 +17,7 @@ fn window() -> Window {
         workspace: Some("1".into()),
         focused: false,
         minimized: Some(false),
+        floating: None,
         scratchpad: false,
         managed_hidden: false,
         backend_tag: None,
@@ -56,6 +57,29 @@ fn matches_any_identity_field() {
     window.instance = None;
     window.desktop_app_id = Some("org.mozilla.firefox".into());
     assert!(matcher.matches("firefox", &window));
+}
+
+#[test]
+fn collects_exact_matches_from_each_strong_identity() {
+    let matcher = ApplicationMatcher::new(BTreeMap::from([
+        ("firefox".into(), vec!["firefox".into()]),
+        ("mozilla".into(), vec!["org.mozilla.firefox".into()]),
+    ]));
+    let mut window = window();
+    window.app_id = Some("firefox".into());
+    window.desktop_app_id = Some("org.mozilla.firefox".into());
+
+    assert!(matcher.matches("firefox", &window));
+    assert!(matcher.matches("mozilla", &window));
+}
+
+#[test]
+fn a_strong_identity_prevents_fallback_to_a_conflicting_instance() {
+    let mut window = window();
+    window.app_id = Some("unrecognized-browser".into());
+    window.instance = Some("firefox".into());
+
+    assert!(!matcher().matches("firefox", &window));
 }
 
 #[test]

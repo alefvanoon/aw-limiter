@@ -20,6 +20,7 @@ use crate::{
     dashboard::{DASHBOARD_SCHEMA_VERSION, DashboardPolicy, DashboardStatus},
     enforcement::budget::local_day_bounds,
     timer::{TimerCommand, TimerView},
+    website::bridge::WebsiteBridge,
 };
 
 const SESSION_COOKIE: &str = "aw_limiter_session";
@@ -32,8 +33,9 @@ pub enum DashboardOperation {
     },
     SetPolicy {
         retain_api_key: bool,
+        expected_revision: u64,
         policy: Box<DashboardPolicy>,
-        responder: oneshot::Sender<std::result::Result<DashboardPolicy, String>>,
+        responder: oneshot::Sender<std::result::Result<PublishedPolicy, PolicyWriteError>>,
     },
     SetFocus {
         enabled: bool,
@@ -44,12 +46,24 @@ pub enum DashboardOperation {
     },
 }
 
+#[derive(Clone, Debug)]
+pub struct PublishedPolicy {
+    pub revision: u64,
+    pub policy: DashboardPolicy,
+}
+
+#[derive(Debug)]
+pub enum PolicyWriteError {
+    Conflict,
+    Invalid(String),
+}
+
 #[derive(Clone)]
 pub struct DashboardHttpState {
     operations: mpsc::Sender<DashboardOperation>,
     status: watch::Receiver<DashboardStatus>,
-    policy: watch::Receiver<DashboardPolicy>,
-    website_rules: watch::Sender<Vec<crate::website::WebsiteBlockRule>>,
+    policy: watch::Receiver<PublishedPolicy>,
+    website_rules: WebsiteBridge,
     authority: Arc<str>,
     origin: Arc<str>,
     session: Arc<str>,
@@ -59,8 +73,8 @@ impl DashboardHttpState {
     pub fn new(
         operations: mpsc::Sender<DashboardOperation>,
         status: watch::Receiver<DashboardStatus>,
-        policy: watch::Receiver<DashboardPolicy>,
-        website_rules: watch::Sender<Vec<crate::website::WebsiteBlockRule>>,
+        policy: watch::Receiver<PublishedPolicy>,
+        website_rules: WebsiteBridge,
         authority: String,
         session: String,
     ) -> Self {
@@ -211,7 +225,7 @@ async fn usage(State(state): State<DashboardHttpState>, headers: HeaderMap) -> R
         return forbidden();
     }
     // ActivityWatch latency must not stall the daemon's enforcement loop.
-    let config = state.policy.borrow().settings.activitywatch.clone();
+    let config = state.policy.borrow().policy.settings.activitywatch.clone();
     let result = async {
         let client = ActivityWatchClient::new(&config)?;
         let (start, end) = local_day_bounds(chrono::Local::now())?;
@@ -230,7 +244,7 @@ async fn websites(State(state): State<DashboardHttpState>, headers: HeaderMap) -
     if !host_matches(&headers, &state.authority) {
         return forbidden();
     }
-    let config = state.policy.borrow().settings.activitywatch.clone();
+    let config = state.policy.borrow().policy.settings.activitywatch.clone();
     let result = async {
         let client = ActivityWatchClient::new(&config)?;
         let (start, end) = local_day_bounds(chrono::Local::now())?;
@@ -238,8 +252,8 @@ async fn websites(State(state): State<DashboardHttpState>, headers: HeaderMap) -
     }
     .await;
     match result {
-        Ok((status, sites)) => no_store(axum::Json(serde_json::json!({"available": true, "sites": sites, "web_buckets": status.web_buckets, "extension_connected": state.website_rules.receiver_count() > 0})).into_response()),
-        Err(error) => no_store(axum::Json(serde_json::json!({"available": false, "sites": [], "error": error.to_string(), "extension_connected": state.website_rules.receiver_count() > 0})).into_response()),
+        Ok((status, sites)) => no_store(axum::Json(serde_json::json!({"available": true, "sites": sites, "web_buckets": status.web_buckets, "extension_connected": state.website_rules.connected()})).into_response()),
+        Err(error) => no_store(axum::Json(serde_json::json!({"available": false, "sites": [], "error": error.to_string(), "extension_connected": state.website_rules.connected()})).into_response()),
     }
 }
 
@@ -291,7 +305,7 @@ async fn status(State(state): State<DashboardHttpState>, headers: HeaderMap) -> 
     if !host_matches(&headers, &state.authority) {
         return forbidden();
     }
-    no_store(axum::Json(state.status.borrow().clone()).into_response())
+    status_response(state.status.borrow().clone(), &state.website_rules)
 }
 
 async fn policy(State(state): State<DashboardHttpState>, headers: HeaderMap) -> Response {
@@ -301,20 +315,50 @@ async fn policy(State(state): State<DashboardHttpState>, headers: HeaderMap) -> 
     policy_response(state.policy.borrow().clone())
 }
 
-#[derive(Deserialize, Serialize)]
-struct WebPolicy {
+#[derive(Deserialize)]
+struct PolicyUpdate {
     #[serde(flatten)]
     policy: DashboardPolicy,
     #[serde(default)]
     retain_api_key: bool,
+    expected_revision: u64,
 }
 
-fn policy_response(mut policy: DashboardPolicy) -> Response {
+fn policy_response(
+    PublishedPolicy {
+        revision,
+        mut policy,
+    }: PublishedPolicy,
+) -> Response {
+    #[derive(Serialize)]
+    struct WebPolicy {
+        #[serde(flatten)]
+        policy: DashboardPolicy,
+        revision: u64,
+        retain_api_key: bool,
+    }
     let retain_api_key = policy.settings.activitywatch.api_key.take().is_some();
     no_store(
         axum::Json(WebPolicy {
             policy,
+            revision,
             retain_api_key,
+        })
+        .into_response(),
+    )
+}
+
+fn status_response(status: DashboardStatus, bridge: &WebsiteBridge) -> Response {
+    #[derive(Serialize)]
+    struct WebStatus {
+        #[serde(flatten)]
+        status: DashboardStatus,
+        website_enforcement: crate::website::bridge::BridgeStatus,
+    }
+    no_store(
+        axum::Json(WebStatus {
+            status,
+            website_enforcement: bridge.status(),
         })
         .into_response(),
     )
@@ -328,10 +372,11 @@ async fn update_policy(
     if !authorize_headers(&headers, &state) {
         return forbidden();
     }
-    let WebPolicy {
+    let PolicyUpdate {
         policy,
         retain_api_key,
-    } = match serde_json::from_slice::<WebPolicy>(&body) {
+        expected_revision,
+    } = match serde_json::from_slice::<PolicyUpdate>(&body) {
         Ok(policy) => policy,
         Err(error) => {
             return api_error(
@@ -344,6 +389,7 @@ async fn update_policy(
     let operation = DashboardOperation::SetPolicy {
         policy: Box::new(policy),
         retain_api_key,
+        expected_revision,
         responder,
     };
     if timeout(OPERATION_TIMEOUT, state.operations.send(operation))
@@ -357,10 +403,14 @@ async fn update_policy(
     }
     match timeout(OPERATION_TIMEOUT, response).await {
         Ok(Ok(Ok(policy))) => policy_response(policy),
-        Ok(Ok(Err(error))) => api_error(StatusCode::BAD_REQUEST, error),
+        Ok(Ok(Err(PolicyWriteError::Conflict))) => api_error(
+            StatusCode::CONFLICT,
+            "The policy changed. Review the current rules before saving again.",
+        ),
+        Ok(Ok(Err(PolicyWriteError::Invalid(error)))) => api_error(StatusCode::BAD_REQUEST, error),
         _ => api_error(
             StatusCode::SERVICE_UNAVAILABLE,
-            "daemon did not apply dashboard policy",
+            "The policy save outcome is unknown. Reload the current policy before retrying.",
         ),
     }
 }
@@ -414,7 +464,7 @@ async fn set_focus(
         );
     }
     match timeout(OPERATION_TIMEOUT, response).await {
-        Ok(Ok(Ok(status))) => no_store(axum::Json(status).into_response()),
+        Ok(Ok(Ok(status))) => status_response(status, &state.website_rules),
         Ok(Ok(Err(error))) => api_error(StatusCode::BAD_REQUEST, error),
         _ => api_error(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -439,7 +489,7 @@ async fn refresh_apps(State(state): State<DashboardHttpState>, headers: HeaderMa
         );
     }
     match timeout(OPERATION_TIMEOUT, response).await {
-        Ok(Ok(Ok(status))) => no_store(axum::Json(status).into_response()),
+        Ok(Ok(Ok(status))) => status_response(status, &state.website_rules),
         Ok(Ok(Err(error))) => api_error(StatusCode::SERVICE_UNAVAILABLE, error),
         _ => api_error(
             StatusCode::SERVICE_UNAVAILABLE,

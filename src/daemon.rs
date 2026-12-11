@@ -13,9 +13,11 @@ use tracing::{error, info, warn};
 
 use crate::{
     dashboard::{DASHBOARD_SCHEMA_VERSION, DashboardPolicy, DashboardStatus},
-    dashboard_server::{self, DashboardHttpState, DashboardOperation},
+    dashboard_server::{
+        self, DashboardHttpState, DashboardOperation, PolicyWriteError, PublishedPolicy,
+    },
     desktop::{
-        app_catalog::{DiscoveredApplication, discover_applications},
+        app_catalog::{DiscoveredApplication, InstalledApplications},
         backend::DesktopBackend,
         model::{Window, WindowEvent},
     },
@@ -29,7 +31,7 @@ use crate::{
         server::{ServerRequest, bind_control_socket, serve_connection_with_site_rules},
     },
     timer::{Timer, TimerCommand, TimerMode, TimerView},
-    website::{WebsiteBlockRule, effective_rules},
+    website::{bridge::WebsiteBridge, effective_rules},
 };
 
 use self::{
@@ -55,10 +57,13 @@ struct Daemon {
     policy_path: PathBuf,
     catalog: Vec<DiscoveredApplication>,
     budget_rules: watch::Sender<BudgetRules>,
-    published_policy: watch::Sender<DashboardPolicy>,
+    published_policy: watch::Sender<PublishedPolicy>,
     published_status: watch::Sender<DashboardStatus>,
-    published_site_rules: watch::Sender<Vec<WebsiteBlockRule>>,
+    published_site_rules: WebsiteBridge,
     site_budget_blocked: BTreeSet<String>,
+    site_budget_healthy: bool,
+    installed: InstalledApplications,
+    windows: Vec<Window>,
 }
 
 pub async fn run() -> Result<()> {
@@ -79,9 +84,12 @@ pub async fn run() -> Result<()> {
 
     let event_stream = backend.subscribe().await?;
     let windows = backend.list_windows().await?;
-    let catalog = discover_applications(&windows);
+    let installed = InstalledApplications::discover();
+    let catalog = installed.with_windows(&windows);
     let policy = prepare_policy(policy, &catalog)?;
     let mut daemon = Daemon::new(backend, policy, policy_path, catalog)?;
+    daemon.installed = installed;
+    daemon.windows = windows;
     daemon.timer = Timer::load(&daemon.timer_path)?;
     daemon.settle_timer().await;
     if daemon.timer.focusing() {
@@ -244,10 +252,16 @@ impl Daemon {
             manual_focus: false,
             desktop_connected: true,
             focus_error: None,
-            published_policy: watch::Sender::new(policy.clone()),
+            published_policy: watch::Sender::new(PublishedPolicy {
+                revision: 0,
+                policy: policy.clone(),
+            }),
             published_status: watch::Sender::new(status),
-            published_site_rules: watch::Sender::new(Vec::new()),
+            published_site_rules: WebsiteBridge::default(),
             site_budget_blocked: BTreeSet::new(),
+            site_budget_healthy: false,
+            installed: InstalledApplications::default(),
+            windows: Vec::new(),
             budget_rules: watch::Sender::new(rules),
             policy,
             policy_path,
@@ -258,14 +272,25 @@ impl Daemon {
     async fn handle_dashboard(&mut self, operation: DashboardOperation) {
         match operation {
             DashboardOperation::Timer { command, responder } => {
+                if responder.is_closed() {
+                    return;
+                }
                 let result = self.timer_request(command).await;
                 let _ = responder.send(result.map_err(|error| error.to_string()));
             }
             DashboardOperation::SetPolicy {
                 policy,
                 retain_api_key,
+                expected_revision,
                 responder,
             } => {
+                if responder.is_closed() {
+                    return;
+                }
+                if expected_revision != self.published_policy.borrow().revision {
+                    let _ = responder.send(Err(PolicyWriteError::Conflict));
+                    return;
+                }
                 let mut policy = *policy;
                 let next = &mut policy.settings.activitywatch;
                 let current = &self.policy.settings.activitywatch;
@@ -274,18 +299,26 @@ impl Daemon {
                 }
                 let result = self.save_policy(policy).await;
                 self.publish_status();
-                let _ = responder.send(result.map_err(|error| error.to_string()));
+                let _ = responder.send(
+                    result
+                        .map(|_| self.published_policy.borrow().clone())
+                        .map_err(|error| PolicyWriteError::Invalid(error.to_string())),
+                );
             }
             DashboardOperation::SetFocus { enabled, responder } => {
+                if responder.is_closed() {
+                    return;
+                }
                 let result = self.set_focus(enabled).await;
                 let status = self.publish_status();
                 let _ = responder.send(result.map(|_| status).map_err(|error| error.to_string()));
             }
             DashboardOperation::RefreshApps { responder } => {
                 let result = async {
-                    let windows = self.controller.backend().list_windows().await?;
-                    self.refresh_catalog(discover_applications(&windows), windows)
-                        .await
+                    self.installed = InstalledApplications::discover();
+                    self.windows = self.controller.backend().list_windows().await?;
+                    let catalog = self.installed.with_windows(&self.windows);
+                    self.refresh_catalog(catalog, self.windows.clone()).await
                 }
                 .await;
                 let status = self.publish_status();
@@ -296,6 +329,12 @@ impl Daemon {
 
     async fn save_policy(&mut self, policy: DashboardPolicy) -> Result<DashboardPolicy> {
         let next = prepare_policy(policy, &self.catalog)?;
+        if next.settings.enforcement.strategy != self.policy.settings.enforcement.strategy {
+            resolve_strategy(
+                next.settings.enforcement.strategy,
+                self.controller.backend().capabilities(),
+            )?;
+        }
         let focus_enabled = self.manual_focus || self.timer.focusing();
         if focus_enabled && !next.focus_apps.is_empty() {
             self.controller.check_focus_capabilities()?;
@@ -330,32 +369,53 @@ impl Daemon {
                     .handle_event(WindowEvent::BackendDisconnected)
                     .await
             }
+            DesktopEvent::Window(WindowEvent::BackendReconnected) => {
+                async {
+                    self.controller
+                        .handle_event(WindowEvent::BackendReconnected)
+                        .await?;
+                    self.desktop_connected = true;
+                    self.windows = self.controller.backend().list_windows().await?;
+                    self.installed = InstalledApplications::discover();
+                    let catalog = self.installed.with_windows(&self.windows);
+                    self.refresh_catalog(catalog, self.windows.clone()).await
+                }
+                .await
+            }
             DesktopEvent::Window(event) => {
-                let refresh_catalog =
-                    matches!(&event, WindowEvent::Opened(_) | WindowEvent::Closed(_));
-                if let Err(error) = self.controller.handle_event(event).await {
-                    error!(%error, "desktop event enforcement failed");
-                }
-                if refresh_catalog {
-                    if let Err(error) = async {
-                        let windows = self.controller.backend().list_windows().await?;
-                        self.refresh_catalog(discover_applications(&windows), windows)
-                            .await
+                match &event {
+                    WindowEvent::Opened(window)
+                    | WindowEvent::Updated(window)
+                    | WindowEvent::FocusChanged(Some(window)) => {
+                        if let Some(existing) =
+                            self.windows.iter_mut().find(|item| item.id == window.id)
+                        {
+                            *existing = window.clone();
+                        } else {
+                            self.windows.push(window.clone());
+                        }
                     }
-                    .await
-                    {
-                        warn!(%error, "could not refresh app running state after a window change");
+                    WindowEvent::Closed(id) => self.windows.retain(|window| &window.id != id),
+                    WindowEvent::FocusChanged(None) => {}
+                    WindowEvent::BackendDisconnected | WindowEvent::BackendReconnected => {
+                        unreachable!("handled by dedicated daemon event arms")
                     }
-                    self.publish_status();
                 }
+                let catalog = self.installed.with_windows(&self.windows);
+                if let Err(error) = self.refresh_catalog(catalog, self.windows.clone()).await {
+                    warn!(%error, "could not reconcile app state after a window change");
+                }
+                self.publish_status();
                 return;
             }
             DesktopEvent::Reconnected { backend, windows } => {
                 async {
                     self.controller.replace_backend(backend)?;
                     self.desktop_connected = true;
-                    self.refresh_catalog(discover_applications(&windows), windows)
-                        .await
+                    self.installed = InstalledApplications::discover();
+                    self.windows = windows;
+                    let catalog = self.installed.with_windows(&self.windows);
+                    self.refresh_catalog(catalog, self.windows.clone()).await
                 }
                 .await
             }
@@ -381,10 +441,16 @@ impl Daemon {
             if self.policy.focus_apps.is_empty() && self.policy.focus_sites.is_empty() {
                 self.manual_focus = false;
             }
-            let focus = self.sync_focus().await;
-            // Focus may have changed windows, so get a fresh tree for other restrictions.
-            let reconcile = self.controller.reconcile().await;
-            focus.and(reconcile).map(|_| ())
+            let focus = self
+                .controller
+                .set_focus_targets_with_windows(
+                    self.manual_focus || self.timer.focusing(),
+                    &self.policy.focus_apps,
+                    &windows,
+                )
+                .await;
+            self.focus_error = focus.as_ref().err().map(ToString::to_string);
+            focus.map(|_| ())
         } else {
             self.controller.reconcile_windows(windows).await
         };
@@ -514,14 +580,21 @@ impl Daemon {
         let rules = BudgetRules::from_policy(revision, &self.policy);
         self.controller
             .set_budget_monitor_status(rules.enabled(), false)?;
-        self.published_policy.send_replace(self.policy.clone());
+        self.published_policy.send_if_modified(|published| {
+            if published.policy == self.policy {
+                return false;
+            }
+            published.revision += 1;
+            published.policy = self.policy.clone();
+            true
+        });
         self.budget_rules.send_replace(rules);
         self.publish_site_rules();
         Ok(())
     }
 
     fn publish_site_rules(&self) {
-        self.published_site_rules.send_replace(effective_rules(
+        self.published_site_rules.update(effective_rules(
             &self.policy,
             self.manual_focus || self.timer.focusing(),
             &self.site_budget_blocked,
@@ -550,33 +623,67 @@ impl Daemon {
         if evaluation.revision != self.budget_rules.borrow().revision {
             return Ok(());
         }
-        let healthy = match evaluation.blocked {
-            Ok(apps) => match self
-                .controller
-                .replace_reason_apps(BlockReason::Budget, &apps)
-                .await
-            {
-                Ok(_) => evaluation.enabled,
-                Err(error) => {
-                    warn!(%error, "AW budget restrictions could not be fully applied");
-                    false
-                }
-            },
-            Err(error) => {
-                warn!(%error, "AW budget query failed; retaining known budget blocks");
-                false
-            }
-        };
-        match evaluation.blocked_sites {
-            Ok(blocked) => self.site_budget_blocked = blocked,
-            Err(error) if !self.policy.daily_site_limits.is_empty() => {
-                warn!(%error, "AW website budget query failed; retaining known website blocks");
-            }
-            Err(_) => self.site_budget_blocked.clear(),
+        // A slow query from yesterday must not reinstate yesterday's restrictions
+        // after the monitor has already advanced to today's local date.
+        if evaluation.date != chrono::Local::now().date_naive() {
+            return Ok(());
         }
-        self.publish_site_rules();
-        self.controller
-            .set_budget_monitor_status(evaluation.enabled, healthy)?;
+
+        let rules = self.budget_rules.borrow().clone();
+        match evaluation.kind {
+            budget_monitor::BudgetKind::Apps => {
+                let enabled = rules.enabled();
+                let healthy = match evaluation.blocked {
+                    None => {
+                        // The `None` notification marks local midnight. Remove
+                        // yesterday's app blocks while today's query runs.
+                        self.controller
+                            .replace_reason_apps(BlockReason::Budget, &BTreeSet::new())
+                            .await?;
+                        false
+                    }
+                    Some(Ok(apps)) => match self
+                        .controller
+                        .replace_reason_apps(BlockReason::Budget, &apps)
+                        .await
+                    {
+                        Ok(_) => enabled,
+                        Err(error) => {
+                            warn!(%error, "AW budget restrictions could not be fully applied");
+                            false
+                        }
+                    },
+                    Some(Err(error)) => {
+                        warn!(%error, "AW app budget query failed; retaining known blocks");
+                        false
+                    }
+                };
+                self.controller
+                    .set_budget_monitor_status(enabled, healthy)?;
+            }
+            budget_monitor::BudgetKind::Websites => {
+                match evaluation.blocked {
+                    None => {
+                        // Site restrictions expire at the day boundary too.
+                        self.site_budget_blocked.clear();
+                        self.site_budget_healthy = false;
+                    }
+                    Some(Ok(blocked)) => {
+                        self.site_budget_blocked = blocked;
+                        self.site_budget_healthy = rules.website_enabled();
+                    }
+                    Some(Err(error)) if rules.website_enabled() => {
+                        self.site_budget_healthy = false;
+                        warn!(%error, "AW website budget query failed; retaining known blocks");
+                    }
+                    Some(Err(_)) => {
+                        self.site_budget_blocked.clear();
+                        self.site_budget_healthy = false;
+                    }
+                }
+                self.publish_site_rules();
+            }
+        }
         self.publish_status();
         Ok(())
     }
@@ -590,7 +697,10 @@ impl Daemon {
             self.manual_focus,
             self.focus_error.clone(),
         ) {
-            Ok(status) => {
+            Ok(mut status) => {
+                status.website_budget_enabled = !self.policy.daily_site_limits.is_empty();
+                status.website_budget_healthy = self.site_budget_healthy;
+                status.website_budget_blocked = self.site_budget_blocked.iter().cloned().collect();
                 self.published_status.send_replace(status.clone());
                 status
             }
@@ -625,6 +735,11 @@ fn dashboard_status(
             && (caps.restore
                 || !(enforcement.restore_on_unblock || enforcement.restore_on_shutdown))
             && resolve_strategy(enforcement.strategy, caps).is_ok(),
+        focus_enforcement_available: connected
+            && caps.list_windows
+            && caps.window_events
+            && caps.close,
+        capabilities: caps,
         focus_enabled: status.focus_enabled,
         manual_focus_enabled,
         focus_error,
@@ -634,6 +749,9 @@ fn dashboard_status(
         budget_monitor_enabled: status.budget_monitor_enabled,
         budget_monitor_healthy: status.budget_monitor_healthy,
         budget_blocked: status.budget_blocked,
+        website_budget_enabled: !policy.daily_site_limits.is_empty(),
+        website_budget_healthy: false,
+        website_budget_blocked: Vec::new(),
         updated_at: DashboardStatus::timestamp_now(),
     })
 }
@@ -774,6 +892,7 @@ mod tests {
             workspace: None,
             focused: false,
             minimized: None,
+            floating: None,
             scratchpad: false,
             managed_hidden: false,
             backend_tag: None,
@@ -795,9 +914,9 @@ mod tests {
         .unwrap();
 
         daemon.set_focus(true).await.unwrap();
-        assert_eq!(daemon.published_site_rules.borrow()[0].host, "example.com");
+        assert_eq!(daemon.published_site_rules.rules()[0].host, "example.com");
         daemon.set_focus(false).await.unwrap();
-        assert!(daemon.published_site_rules.borrow().is_empty());
+        assert!(daemon.published_site_rules.rules().is_empty());
     }
 
     #[tokio::test]
@@ -995,10 +1114,12 @@ mod tests {
             policy.settings.activitywatch.base_url = url.into();
             policy.settings.activitywatch.api_key = input.map(String::from);
             let (responder, result) = oneshot::channel();
+            let current_revision = daemon.published_policy.borrow().revision;
             daemon
                 .handle_dashboard(DashboardOperation::SetPolicy {
                     policy: Box::new(policy),
                     retain_api_key: retain,
+                    expected_revision: current_revision,
                     responder,
                 })
                 .await;
@@ -1026,9 +1147,9 @@ mod tests {
         .unwrap();
         let initial_evaluation = || BudgetEvaluation {
             revision: 0,
-            enabled: true,
-            blocked: Ok(BTreeSet::from(["firefox".into()])),
-            blocked_sites: Ok(BTreeSet::new()),
+            date: chrono::Local::now().date_naive(),
+            kind: budget_monitor::BudgetKind::Apps,
+            blocked: Some(Ok(BTreeSet::from(["firefox".into()]))),
         };
         daemon.apply_budget(initial_evaluation()).await.unwrap();
         assert!(backend.list_windows().await.unwrap()[0].managed_hidden);
@@ -1097,9 +1218,9 @@ mod tests {
         daemon
             .apply_budget(BudgetEvaluation {
                 revision: 0,
-                enabled: true,
-                blocked: Ok(BTreeSet::from(["editor".into()])),
-                blocked_sites: Ok(BTreeSet::new()),
+                date: chrono::Local::now().date_naive(),
+                kind: budget_monitor::BudgetKind::Apps,
+                blocked: Some(Ok(BTreeSet::from(["editor".into()]))),
             })
             .await
             .unwrap();

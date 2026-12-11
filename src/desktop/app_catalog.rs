@@ -30,7 +30,7 @@ struct DesktopEntry {
 }
 
 pub fn discover_applications(windows: &[Window]) -> Vec<DiscoveredApplication> {
-    discover_applications_from(&xdg_data_directories(), windows)
+    InstalledApplications::discover().with_windows(windows)
 }
 
 /// `data_directories` are XDG data roots (for example `~/.local/share`), not
@@ -39,172 +39,189 @@ pub fn discover_applications_from(
     data_directories: &[PathBuf],
     windows: &[Window],
 ) -> Vec<DiscoveredApplication> {
-    let icon_themes = icon_theme_order(data_directories, current_icon_theme().as_deref());
-    let mut installed = BTreeMap::<String, DiscoveredApplication>::new();
-    let mut seen_ids = BTreeSet::new();
-    for data_directory in data_directories {
-        let application_directory = data_directory.join("applications");
-        let mut files = Vec::new();
-        collect_desktop_files(&application_directory, &mut files);
-        files.sort();
-        for path in files {
-            let Ok(relative) = path.strip_prefix(&application_directory) else {
-                continue;
-            };
-            let Some(file_id) = desktop_file_id(relative) else {
-                continue;
-            };
-            let key = file_id.trim_end_matches(".desktop").to_owned();
-            if !seen_ids.insert(normalize(&key)) {
-                continue;
-            }
-            let Some(entry) = read_desktop_entry(&path) else {
-                continue;
-            };
-            let name = entry
-                .name
-                .filter(|name| !name.trim().is_empty())
-                .unwrap_or_else(|| key.clone());
-            let mut aliases = Vec::new();
-            push_alias(&mut aliases, &key);
-            push_alias(&mut aliases, &file_id);
-            if let Some(startup_class) = entry.startup_wm_class {
-                push_alias(&mut aliases, &startup_class);
-            }
-            if let Some(executable) = entry.executable {
-                push_alias(&mut aliases, &executable);
-            }
-            installed
-                .entry(normalize(&key))
-                .or_insert(DiscoveredApplication {
-                    key,
-                    name,
-                    aliases,
-                    icon_path: entry
-                        .icon
-                        .and_then(|name| resolve_icon(&name, data_directories, &icon_themes)),
-                    installed: true,
-                    running: false,
-                    ambiguous: false,
-                    ambiguous_aliases: Vec::new(),
-                });
-        }
+    InstalledApplications::from_directories(data_directories).with_windows(windows)
+}
+
+/// Launcher and icon data is stable between catalog refreshes. Window events
+/// can update running state and aliases without touching the filesystem.
+#[derive(Default)]
+pub struct InstalledApplications {
+    applications: BTreeMap<String, DiscoveredApplication>,
+    aliases: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl InstalledApplications {
+    pub fn discover() -> Self {
+        Self::from_directories(&xdg_data_directories())
     }
 
-    let mut alias_index = BTreeMap::<String, Vec<String>>::new();
-    for app in installed.values() {
-        for alias in &app.aliases {
-            let keys = alias_index.entry(normalize(alias)).or_default();
-            if !keys.contains(&app.key) {
-                keys.push(app.key.clone());
+    fn from_directories(data_directories: &[PathBuf]) -> Self {
+        let icon_themes = icon_theme_order(data_directories, current_icon_theme().as_deref());
+        let mut installed = BTreeMap::<String, DiscoveredApplication>::new();
+        let mut seen_ids = BTreeSet::new();
+        for data_directory in data_directories {
+            let application_directory = data_directory.join("applications");
+            let mut files = Vec::new();
+            collect_desktop_files(&application_directory, &mut files);
+            files.sort();
+            for path in files {
+                let Ok(relative) = path.strip_prefix(&application_directory) else {
+                    continue;
+                };
+                let Some(file_id) = desktop_file_id(relative) else {
+                    continue;
+                };
+                let key = file_id.trim_end_matches(".desktop").to_owned();
+                if !seen_ids.insert(normalize(&key)) {
+                    continue;
+                }
+                let Some(entry) = read_desktop_entry(&path) else {
+                    continue;
+                };
+                let name = entry
+                    .name
+                    .filter(|name| !name.trim().is_empty())
+                    .unwrap_or_else(|| key.clone());
+                let mut aliases = Vec::new();
+                push_alias(&mut aliases, &key);
+                push_alias(&mut aliases, &file_id);
+                if let Some(startup_class) = entry.startup_wm_class {
+                    push_alias(&mut aliases, &startup_class);
+                }
+                if let Some(executable) = entry.executable {
+                    push_alias(&mut aliases, &executable);
+                }
+                installed
+                    .entry(normalize(&key))
+                    .or_insert(DiscoveredApplication {
+                        key,
+                        name,
+                        aliases,
+                        icon_path: entry
+                            .icon
+                            .and_then(|name| resolve_icon(&name, data_directories, &icon_themes)),
+                        installed: true,
+                        running: false,
+                        ambiguous: false,
+                        ambiguous_aliases: Vec::new(),
+                    });
             }
         }
-    }
-    for keys in alias_index.values().filter(|keys| keys.len() > 1) {
-        for key in keys {
-            if let Some(app) = installed.get_mut(&normalize(key)) {
-                app.ambiguous = true;
-            }
-        }
-    }
-    let ambiguous_aliases = alias_index
-        .iter()
-        .filter(|(_, keys)| keys.len() > 1)
-        .map(|(alias, _)| alias.clone())
-        .collect::<BTreeSet<_>>();
-    for app in installed.values_mut() {
-        app.ambiguous_aliases = app
-            .aliases
-            .iter()
-            .filter(|alias| ambiguous_aliases.contains(&normalize(alias)))
-            .cloned()
-            .collect();
-        app.aliases
-            .retain(|alias| !ambiguous_aliases.contains(&normalize(alias)));
-    }
 
-    let mut running_only = BTreeMap::<String, DiscoveredApplication>::new();
-    for window in windows {
-        let identifiers = window_identifiers(window);
-        if identifiers.is_empty() {
-            continue;
-        }
-        let matched_keys = identifiers
-            .iter()
-            .find_map(|identifier| {
+        let mut alias_index = BTreeMap::<String, BTreeSet<String>>::new();
+        for app in installed.values() {
+            for alias in &app.aliases {
                 alias_index
-                    .get(&normalize(identifier))
-                    .filter(|keys| !keys.is_empty())
-            })
-            .map(|keys| keys.iter().cloned().collect::<BTreeSet<_>>())
-            .unwrap_or_default();
-        if matched_keys.len() == 1 {
-            let Some(key) = matched_keys.first() else {
+                    .entry(normalize(alias))
+                    .or_default()
+                    .insert(normalize(&app.key));
+            }
+        }
+        for keys in alias_index.values().filter(|keys| keys.len() > 1) {
+            for key in keys {
+                if let Some(app) = installed.get_mut(key) {
+                    app.ambiguous = true;
+                }
+            }
+        }
+        let ambiguous_aliases = alias_index
+            .iter()
+            .filter(|(_, keys)| keys.len() > 1)
+            .map(|(alias, _)| alias.clone())
+            .collect::<BTreeSet<_>>();
+        for app in installed.values_mut() {
+            app.ambiguous_aliases = app
+                .aliases
+                .iter()
+                .filter(|alias| ambiguous_aliases.contains(&normalize(alias)))
+                .cloned()
+                .collect();
+            app.aliases
+                .retain(|alias| !ambiguous_aliases.contains(&normalize(alias)));
+        }
+        Self {
+            applications: installed,
+            aliases: alias_index,
+        }
+    }
+
+    pub fn with_windows(&self, windows: &[Window]) -> Vec<DiscoveredApplication> {
+        let mut installed = self.applications.clone();
+        let mut running_only = BTreeMap::<String, DiscoveredApplication>::new();
+        for window in windows {
+            let identifiers = window_identifiers(window);
+            if identifiers.is_empty() {
                 continue;
+            }
+            let strong = strong_window_identifiers(window);
+            let candidates = if strong.is_empty() {
+                &identifiers
+            } else {
+                &strong
             };
-            if let Some(app) = installed.get_mut(&normalize(key)) {
+            let owners = candidates
+                .iter()
+                .filter_map(|identifier| self.aliases.get(&normalize(identifier)))
+                .filter(|keys| keys.len() == 1)
+                .filter_map(BTreeSet::first)
+                .collect::<BTreeSet<_>>();
+            let matched_key = if owners.len() == 1 {
+                owners.first().copied()
+            } else {
+                None
+            };
+            if owners.len() > 1 {
+                continue;
+            }
+            if let Some((key, app)) =
+                matched_key.and_then(|key| installed.get_mut(key).map(|app| (key, app)))
+            {
                 app.running = true;
                 for identifier in identifiers {
-                    if alias_index
+                    if self
+                        .aliases
                         .get(&normalize(&identifier))
-                        .is_none_or(|keys| keys.len() <= 1)
+                        .is_none_or(|keys| keys.len() == 1 && keys.contains(key))
                     {
                         push_alias(&mut app.aliases, &identifier);
                     }
                 }
+                continue;
             }
-            continue;
-        }
-        if matched_keys.len() > 1 {
-            for key in matched_keys {
-                if let Some(app) = installed.get_mut(&normalize(&key)) {
-                    app.running = true;
-                    app.ambiguous = true;
-                    for identifier in &identifiers {
-                        if alias_index
-                            .get(&normalize(identifier))
-                            .is_none_or(|keys| keys.len() <= 1)
-                        {
-                            push_alias(&mut app.aliases, identifier);
-                        }
-                    }
+
+            let Some(identity) = preferred_identifier(window) else {
+                continue;
+            };
+            let key = normalize(identity);
+            let app = running_only.entry(key.clone()).or_insert_with(|| {
+                let mut aliases = Vec::new();
+                push_alias(&mut aliases, &key);
+                DiscoveredApplication {
+                    key: key.clone(),
+                    name: identity.to_owned(),
+                    aliases,
+                    icon_path: None,
+                    installed: false,
+                    running: true,
+                    ambiguous: false,
+                    ambiguous_aliases: Vec::new(),
                 }
+            });
+            for identifier in identifiers {
+                push_alias(&mut app.aliases, &identifier);
             }
-            continue;
         }
 
-        let Some(identity) = preferred_identifier(window) else {
-            continue;
-        };
-        let key = normalize(identity);
-        let app = running_only.entry(key.clone()).or_insert_with(|| {
-            let mut aliases = Vec::new();
-            push_alias(&mut aliases, &key);
-            DiscoveredApplication {
-                key: key.clone(),
-                name: identity.to_owned(),
-                aliases,
-                icon_path: None,
-                installed: false,
-                running: true,
-                ambiguous: false,
-                ambiguous_aliases: Vec::new(),
-            }
-        });
-        for identifier in identifiers {
-            push_alias(&mut app.aliases, &identifier);
-        }
+        installed.extend(running_only);
+        mark_running_alias_collisions(&mut installed);
+        installed.into_values().collect()
     }
-
-    installed.extend(running_only);
-    mark_running_alias_collisions(&mut installed);
-    installed.into_values().collect()
 }
 
 fn mark_running_alias_collisions(applications: &mut BTreeMap<String, DiscoveredApplication>) {
     let mut alias_index = BTreeMap::<String, BTreeSet<String>>::new();
     for app in applications.values() {
-        for alias in &app.aliases {
+        for alias in app.aliases.iter().chain(&app.ambiguous_aliases) {
             alias_index
                 .entry(normalize(alias))
                 .or_default()
@@ -238,6 +255,7 @@ fn xdg_data_directories() -> Vec<PathBuf> {
         .filter(|path| path.is_absolute())
         .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")));
     let system_data = env::var_os("XDG_DATA_DIRS")
+        .filter(|value| !value.is_empty())
         .map(|value| {
             env::split_paths(&value)
                 .filter(|path| path.is_absolute())
@@ -270,7 +288,7 @@ fn collect_desktop_files(directory: &Path, files: &mut Vec<PathBuf>) {
         };
         if file_type.is_dir() {
             collect_desktop_files(&path, files);
-        } else if file_type.is_file()
+        } else if (file_type.is_file() || file_type.is_symlink() && path.is_file())
             && path
                 .extension()
                 .is_some_and(|extension| extension == "desktop")
@@ -574,15 +592,18 @@ fn executable_alias(executable: &str) -> Option<String> {
 }
 
 fn window_identifiers(window: &Window) -> Vec<String> {
+    let mut identifiers = strong_window_identifiers(window);
+    if let Some(value) = window.instance.as_deref() {
+        push_alias(&mut identifiers, value);
+    }
+    identifiers
+}
+
+fn strong_window_identifiers(window: &Window) -> Vec<String> {
     let mut identifiers = Vec::new();
-    for value in [
-        window.desktop_app_id.as_deref(),
-        window.app_id.as_deref(),
-        window.class.as_deref(),
-        window.instance.as_deref(),
-    ]
-    .into_iter()
-    .flatten()
+    for value in [&window.desktop_app_id, &window.app_id, &window.class]
+        .into_iter()
+        .flatten()
     {
         push_alias(&mut identifiers, value);
         if let Some(without_extension) = value.strip_suffix(".desktop") {

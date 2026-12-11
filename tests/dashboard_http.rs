@@ -3,7 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use aw_limiter::{
     dashboard::{DashboardAppProfile, DashboardPolicy, DashboardStatus, ManagedAppProfile},
     dashboard_server::{
-        DashboardHttpState, DashboardOperation, authorize_mutating_request, router,
+        DashboardHttpState, DashboardOperation, PolicyWriteError, authorize_mutating_request,
+        router,
     },
 };
 use axum::{
@@ -89,13 +90,15 @@ fn app_with(
     };
     policy.settings.activitywatch.base_url = aw_url.to_owned();
     let (_, status_receiver) = watch::channel(status);
-    let (_, policy_receiver) = watch::channel(policy);
-    let (website_rules, _) = watch::channel(Vec::new());
+    let (_, policy_receiver) = watch::channel(aw_limiter::dashboard_server::PublishedPolicy {
+        revision: 0,
+        policy,
+    });
     let state = DashboardHttpState::new(
         operations,
         status_receiver,
         policy_receiver,
-        website_rules,
+        aw_limiter::website::bridge::WebsiteBridge::default(),
         AUTHORITY.into(),
         TOKEN.into(),
     );
@@ -209,6 +212,8 @@ fn test_status() -> DashboardStatus {
         backend: "i3".into(),
         backend_healthy: true,
         enforcement_available: true,
+        focus_enforcement_available: true,
+        capabilities: Default::default(),
         focus_enabled: false,
         focus_error: None,
         focus_apps: vec!["firefox".into()],
@@ -227,6 +232,9 @@ fn test_status() -> DashboardStatus {
         budget_monitor_enabled: false,
         budget_monitor_healthy: false,
         budget_blocked: Vec::new(),
+        website_budget_enabled: false,
+        website_budget_healthy: false,
+        website_budget_blocked: Vec::new(),
         updated_at: "2026-12-07T00:00:00Z".into(),
     }
 }
@@ -257,7 +265,8 @@ async fn dashboard_serves_the_page_and_its_local_module_assets() {
     let html = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
     let html = String::from_utf8_lossy(&html);
     assert!(html.contains("data-timer-view=\"focus_mode\""));
-    assert!(!html.contains("data-focus-mode"));
+    assert!(html.contains("data-focus-mode=\"timer\""));
+    assert!(html.contains("data-focus-mode=\"countdown\""));
     assert!(!html.contains("focus-mode-countdown"));
 
     for asset in [
@@ -344,6 +353,8 @@ async fn authorized_policy_write_waits_for_the_daemon_acknowledgement() {
         )]),
         settings: Default::default(),
     };
+    let mut submitted = serde_json::to_value(&policy).unwrap();
+    submitted["expected_revision"] = serde_json::json!(0);
     let request = Request::builder()
         .method("PUT")
         .uri("/api/policy")
@@ -351,19 +362,25 @@ async fn authorized_policy_write_waits_for_the_daemon_acknowledgement() {
         .header("origin", ORIGIN)
         .header("cookie", "aw_limiter_session=test-session-token")
         .header("content-type", "application/json")
-        .body(Body::from(serde_json::to_vec(&policy).unwrap()))
+        .body(Body::from(serde_json::to_vec(&submitted).unwrap()))
         .unwrap();
     let response_task = tokio::spawn(async move { app.oneshot(request).await.unwrap() });
     match operations.recv().await.unwrap() {
         DashboardOperation::SetPolicy {
             retain_api_key: false,
+            expected_revision: 0,
             policy: requested,
             responder,
         } => {
             assert_eq!(*requested, policy);
             let mut stored = *requested;
             stored.settings.activitywatch.api_key = Some("private-test-key".into());
-            responder.send(Ok(stored)).unwrap();
+            responder
+                .send(Ok(aw_limiter::dashboard_server::PublishedPolicy {
+                    revision: 1,
+                    policy: stored,
+                }))
+                .unwrap();
         }
         _ => {
             panic!("policy route queued the wrong operation")
@@ -376,7 +393,43 @@ async fn authorized_policy_write_waits_for_the_daemon_acknowledgement() {
         .unwrap();
     let policy: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(policy["retain_api_key"], true);
+    assert_eq!(policy["revision"], 1);
     assert!(policy["settings"]["activitywatch"]["api_key"].is_null());
+}
+
+#[tokio::test]
+async fn stale_policy_revision_returns_a_conflict_response() {
+    let (app, mut operations) = app();
+    let request = Request::builder()
+        .method("PUT")
+        .uri("/api/policy")
+        .header("host", AUTHORITY)
+        .header("origin", ORIGIN)
+        .header("cookie", "aw_limiter_session=test-session-token")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            r#"{"version":1,"focus_apps":["firefox"],"daily_limits":{},"expected_revision":0}"#,
+        ))
+        .unwrap();
+    let response_task = tokio::spawn(async move { app.oneshot(request).await.unwrap() });
+    match operations.recv().await.unwrap() {
+        DashboardOperation::SetPolicy {
+            expected_revision: 0,
+            responder,
+            ..
+        } => responder
+            .send(Err(PolicyWriteError::Conflict))
+            .expect("the request is waiting for its daemon response"),
+        _ => panic!("policy route queued the wrong operation"),
+    }
+
+    let response = response_task.await.unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let body = axum::body::to_bytes(response.into_body(), 4096)
+        .await
+        .unwrap();
+    let error: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert!(error["error"].as_str().unwrap().contains("policy changed"));
 }
 
 #[tokio::test]

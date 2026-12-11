@@ -1,6 +1,6 @@
 use std::{collections::HashMap, env, fs, path::PathBuf, str::FromStr};
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 use tracing_subscriber::EnvFilter;
 
@@ -97,7 +97,32 @@ enum AwCommand {
 #[derive(Debug, Subcommand)]
 enum BrowserCommand {
     /// Register the native messaging host for a loaded Brave extension.
-    Install { extension_id: String },
+    Install {
+        extension_id: String,
+        #[arg(long, value_enum, default_value_t = BraveChannel::Stable)]
+        channel: BraveChannel,
+    },
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum BraveChannel {
+    Stable,
+    Beta,
+    Nightly,
+    Dev,
+    Origin,
+}
+
+impl BraveChannel {
+    fn directory(self) -> &'static str {
+        match self {
+            Self::Stable => "Brave-Browser",
+            Self::Beta => "Brave-Browser-Beta",
+            Self::Nightly => "Brave-Browser-Nightly",
+            Self::Dev => "Brave-Browser-Dev",
+            Self::Origin => "Brave-Origin",
+        }
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -222,7 +247,10 @@ pub async fn run(cli: Cli) -> Result<()> {
 
 fn run_browser(command: BrowserCommand) -> Result<()> {
     match command {
-        BrowserCommand::Install { extension_id } => {
+        BrowserCommand::Install {
+            extension_id,
+            channel,
+        } => {
             let origin = format!("chrome-extension://{extension_id}/");
             if !crate::native_host::valid_extension_origin(&origin) {
                 return Err(Error::Config(
@@ -236,7 +264,7 @@ fn run_browser(command: BrowserCommand) -> Result<()> {
                     executable.display()
                 )));
             }
-            let directory = crate::native_host::manifest_dir()?;
+            let directory = crate::native_host::manifest_dir(channel.directory())?;
             fs::create_dir_all(&directory)?;
             #[cfg(unix)]
             {

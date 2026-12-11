@@ -23,6 +23,7 @@ fn window(id: &str, app_id: Option<&str>, class: Option<&str>, title: &str) -> W
         workspace: None,
         focused: false,
         minimized: None,
+        floating: None,
         scratchpad: false,
         managed_hidden: false,
         backend_tag: None,
@@ -246,4 +247,28 @@ fn does_not_use_generic_launcher_commands_as_app_aliases() {
         apps.iter()
             .all(|app| !app.aliases.iter().any(|alias| alias == "flatpak"))
     );
+}
+
+#[test]
+fn a_generic_instance_never_merges_an_unrelated_window_into_an_installed_app() {
+    let data = tempfile::tempdir().unwrap();
+    write_desktop(
+        data.path(),
+        "sample.desktop",
+        &launcher("Sample", "SampleClass", ""),
+    );
+    let mut other = window("other", None, Some("OtherClass"), "Other");
+    other.instance = Some("sample-app".into());
+    let apps = discover_applications_from(&[data.path().to_owned()], &[other]);
+    let sample = apps.iter().find(|app| app.key == "sample").unwrap();
+    let other = apps.iter().find(|app| app.key == "otherclass").unwrap();
+    assert!(!sample.running);
+    assert!(other.running);
+    for app in [sample, other] {
+        assert!(
+            app.ambiguous_aliases
+                .iter()
+                .any(|alias| alias == "sample-app")
+        );
+    }
 }

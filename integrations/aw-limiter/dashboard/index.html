@@ -29,10 +29,10 @@
       <aside class="sidebar">
         <a href="#focus" class="brand" aria-label="aw-limiter home"><span class="brand-mark"><svg aria-hidden="true"><use href="#i-mark"/></svg></span><span>aw-limiter</span></a>
         <nav class="navigation" aria-label="Main navigation">
-          <a data-route="focus" href="#focus" aria-current="page"><svg class="icon"><use href="#i-focus"/></svg><span>Focus</span></a>
-          <a data-route="distractions" href="#distractions"><svg class="icon"><use href="#i-shield"/></svg><span>Distractions</span></a>
-          <a data-route="activity" href="#activity"><svg class="icon"><use href="#i-activity"/></svg><span>Activity</span></a>
-          <a data-route="settings" href="#settings"><svg class="icon"><use href="#i-settings"/></svg><span>Settings</span></a>
+          <a data-route="focus" href="#focus" aria-label="Focus" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#i-focus"/></svg><span>Focus</span></a>
+          <a data-route="distractions" href="#distractions" aria-label="Distractions"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg><span>Distractions</span></a>
+          <a data-route="activity" href="#activity" aria-label="Activity"><svg class="icon" aria-hidden="true"><use href="#i-activity"/></svg><span>Activity</span></a>
+          <a data-route="settings" href="#settings" aria-label="Settings"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg><span>Settings</span></a>
         </nav>
         <div class="connection"><span id="daemon-dot" class="connection-dot"></span><span id="daemon-status">Connecting…</span></div>
       </aside>
@@ -46,6 +46,9 @@
                 <div class="timer-view-picker" role="group" aria-label="Timer type">
                   <button type="button" data-timer-view="pomodoro" aria-pressed="true">Pomodoro</button><button type="button" data-timer-view="focus_mode" aria-pressed="false">Focus Mode</button>
                 </div>
+                <div class="mode-picker" id="focus-mode-picker" role="group" aria-label="Focus Mode timer mode" hidden>
+                  <button type="button" data-focus-mode="timer" aria-pressed="true">Timer</button><button type="button" data-focus-mode="countdown" aria-pressed="false">Countdown</button>
+                </div>
                 <div class="mode-picker" id="pomodoro-mode-picker" role="group" aria-label="Pomodoro mode">
                   <button type="button" data-mode="focus" aria-pressed="true" disabled>Focus</button><button type="button" data-mode="short_break" aria-pressed="false" disabled>Short break</button><button type="button" data-mode="long_break" aria-pressed="false" disabled>Long break</button>
                 </div>
@@ -58,10 +61,11 @@
                   <div class="dial-content"><svg class="dial-icon icon" aria-hidden="true"><use id="dial-glyph" href="#i-focus"/></svg><span id="countdown" role="timer" aria-label="Time remaining">--:--</span><span id="timer-phase" role="status">Loading timer…</span></div>
                 </div>
                 <div class="timer-actions">
-                  <button class="timer-primary" id="timer-primary" type="button" disabled><svg class="icon" aria-hidden="true"><use id="primary-glyph" href="#i-play"/></svg><span id="primary-label">Start focus</span></button>
+                  <button class="timer-primary" id="timer-primary" type="button" aria-describedby="focus-hint" disabled><svg class="icon" aria-hidden="true"><use id="primary-glyph" href="#i-play"/></svg><span id="primary-label">Start focus</span></button>
                   <button class="timer-reset" id="timer-reset" type="button" aria-label="Reset timer" title="Reset timer" disabled><svg class="icon" aria-hidden="true"><use href="#i-reset"/></svg></button>
                   <button class="end-session" id="timer-end" type="button" hidden>End session</button>
                 </div>
+                <p id="focus-hint" class="timer-hint" role="status" hidden></p>
                 <p id="timer-error" class="inline-error" role="alert" hidden></p>
               </div>
               <div class="timer-footer"><span class="footer-title">Today</span><span class="footer-stat"><svg class="icon"><use href="#i-clock"/></svg><strong id="focus-today">—</strong> focused</span><span class="footer-stat"><svg class="icon"><use href="#i-check"/></svg><span id="sessions-today">— sessions</span></span></div>

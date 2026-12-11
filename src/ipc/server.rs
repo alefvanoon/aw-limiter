@@ -12,9 +12,8 @@ use std::{
 
 use std::time::Duration;
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, split},
+    io::{AsyncRead, AsyncWrite, AsyncWriteExt, split},
     net::{UnixListener, UnixStream},
-    sync::watch,
     sync::{mpsc, oneshot},
     time::timeout,
 };
@@ -25,7 +24,7 @@ use crate::{
         PROTOCOL_VERSION, Reply, Request, decode_request_frame, encode_reply_frame,
         read_bounded_line,
     },
-    website::WebsiteBlockRule,
+    website::bridge::{RuleAcknowledgement, VERSION, WebsiteBridge},
 };
 
 #[derive(Debug)]
@@ -129,7 +128,7 @@ pub async fn serve_connection(
 pub async fn serve_connection_with_site_rules<S: AsyncRead + AsyncWrite + Unpin>(
     stream: S,
     requests: mpsc::Sender<ServerRequest>,
-    rules: watch::Sender<Vec<WebsiteBlockRule>>,
+    rules: WebsiteBridge,
 ) -> Result<()> {
     serve_connection_inner(stream, requests, Some(rules)).await
 }
@@ -137,7 +136,7 @@ pub async fn serve_connection_with_site_rules<S: AsyncRead + AsyncWrite + Unpin>
 async fn serve_connection_inner<S: AsyncRead + AsyncWrite + Unpin>(
     stream: S,
     requests: mpsc::Sender<ServerRequest>,
-    mut rules: Option<watch::Sender<Vec<WebsiteBlockRule>>>,
+    rules: Option<WebsiteBridge>,
 ) -> Result<()> {
     let (read_half, mut write_half) = split(stream);
     let mut reader = tokio::io::BufReader::new(read_half);
@@ -162,32 +161,45 @@ async fn serve_connection_inner<S: AsyncRead + AsyncWrite + Unpin>(
         request.command,
         crate::ipc::protocol::Command::SubscribeWebsiteRules
     ) {
-        let Some(mut rules) = rules.take().map(|sender| sender.subscribe()) else {
+        let Some(bridge) = rules else {
             let reply = Reply::failure(request.id, "website rule subscription is unavailable");
             write_half.write_all(&encode_reply_frame(&reply)?).await?;
             return Ok(());
         };
-        loop {
-            let payload =
-                serde_json::to_vec(&serde_json::json!({"version": 1, "rules": *rules.borrow()}))?;
-            let mut line = payload;
-            line.push(b'\n');
-            write_half.write_all(&line).await?;
-            let mut probe = [0; 1];
-            tokio::select! {
-                changed = rules.changed() => {
-                    if changed.is_err() { break; }
-                }
-                read = reader.read(&mut probe) => {
-                    match read {
-                        Ok(0) => break,
-                        Ok(_) => return Err(Error::Protocol("unexpected data on website rule subscription".into())),
-                        Err(error) => return Err(Error::Io(error)),
-                    }
+        let (mut rules, client) = bridge.subscribe();
+        let latest = rules.clone();
+        let send_rules = async {
+            loop {
+                let mut line = serde_json::to_vec(&*rules.borrow_and_update())?;
+                line.push(b'\n');
+                write_half.write_all(&line).await?;
+                if rules.changed().await.is_err() {
+                    return Ok(());
                 }
             }
-        }
-        return Ok(());
+        };
+        let read_acknowledgements = async {
+            loop {
+                let frame = match read_bounded_line(&mut reader).await {
+                    Ok(frame) => frame,
+                    Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
+                        return Ok(());
+                    }
+                    Err(error) => return Err(error),
+                };
+                let ack: RuleAcknowledgement = serde_json::from_slice(&frame)?;
+                if ack.version != VERSION || ack.revision > latest.borrow().revision {
+                    return Err(Error::Protocol(
+                        "invalid website rule acknowledgement".into(),
+                    ));
+                }
+                client.acknowledge(ack);
+            }
+        };
+        return tokio::select! {
+            result = send_rules => result,
+            result = read_acknowledgements => result,
+        };
     }
     let (responder, response) = oneshot::channel();
     if requests
@@ -226,7 +238,7 @@ mod tests {
     async fn website_rule_subscription_sends_initial_state_and_updates() {
         let (mut client, server) = tokio::io::duplex(64 * 1024);
         let (requests, _receiver) = mpsc::channel(1);
-        let (rules, receiver) = watch::channel(Vec::new());
+        let rules = WebsiteBridge::default();
         let task = tokio::spawn(serve_connection_with_site_rules(
             server,
             requests,
@@ -245,7 +257,7 @@ mod tests {
         let initial: serde_json::Value =
             serde_json::from_slice(&read_bounded_line(&mut reader).await.unwrap()).unwrap();
         assert_eq!(initial["rules"], serde_json::json!([]));
-        rules.send_replace(vec![WebsiteBlockRule {
+        rules.update(vec![WebsiteBlockRule {
             host: "example.com".into(),
             reason: "focus".into(),
         }]);
@@ -253,15 +265,13 @@ mod tests {
             serde_json::from_slice(&read_bounded_line(&mut reader).await.unwrap()).unwrap();
         assert_eq!(update["rules"][0]["host"], "example.com");
         task.abort();
-        drop(receiver);
     }
 
     #[tokio::test]
     async fn website_rule_subscription_ends_when_client_closes() {
         let (mut client, server) = tokio::io::duplex(64 * 1024);
         let (requests, _receiver) = mpsc::channel(1);
-        let (rules, receiver) = watch::channel(Vec::new());
-        drop(receiver);
+        let rules = WebsiteBridge::default();
         let task = tokio::spawn(serve_connection_with_site_rules(
             server,
             requests,
@@ -283,6 +293,6 @@ mod tests {
             .expect("subscription should notice the closed peer")
             .unwrap()
             .unwrap();
-        assert_eq!(rules.receiver_count(), 0);
+        assert!(!rules.connected());
     }
 }

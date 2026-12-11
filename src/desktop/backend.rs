@@ -53,9 +53,21 @@ pub trait DesktopBackend: Send + Sync {
         id: &WindowId,
         strategy: RestrictionStrategy,
     ) -> Result<RestrictionReceipt>;
+    /// Apply a reversible restriction using a window from the current inventory.
+    async fn restrict_snapshot_window(
+        &self,
+        window: &Window,
+        strategy: RestrictionStrategy,
+    ) -> Result<RestrictionReceipt> {
+        self.restrict_window(&window.id, strategy).await
+    }
     /// Send the window manager's normal close request. This is intentionally
     /// separate from reversible hide/minimize restrictions.
     async fn request_close_window(&self, id: &WindowId) -> Result<()>;
+    /// Revalidate the identity from policy's snapshot when the backend supports it.
+    async fn request_close_snapshot_window(&self, window: &Window) -> Result<()> {
+        self.request_close_window(&window.id).await
+    }
     async fn restore_window(&self, receipt: &RestrictionReceipt) -> Result<()>;
 
     /// Restore only restrictions that the backend can positively identify as

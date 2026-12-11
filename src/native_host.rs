@@ -1,8 +1,7 @@
 use std::{io, path::PathBuf};
 
-use serde::{Deserialize, Serialize};
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,
 };
 
@@ -12,22 +11,28 @@ use crate::{
         protocol::{Command, PROTOCOL_VERSION, Request, encode_request_frame},
         server::socket_path,
     },
-    website::WebsiteBlockRule,
+    website::bridge::{RuleAcknowledgement, RuleSnapshot, VERSION},
 };
 
 const MAX_FRAME: usize = 64 * 1024;
 
-#[derive(Deserialize, Serialize)]
-struct RuleSnapshot {
-    version: u16,
-    rules: Vec<WebsiteBlockRule>,
-}
-
-pub fn manifest_dir() -> Result<PathBuf> {
-    let config = std::env::var_os("HOME")
-        .map(|home| PathBuf::from(home).join(".config"))
-        .unwrap_or_else(|| PathBuf::from(".config"));
-    Ok(config.join("BraveSoftware/Brave-Browser/NativeMessagingHosts"))
+pub fn manifest_dir(browser_directory: &str) -> Result<PathBuf> {
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .map(|home| home.join(".config"))
+        })
+        .ok_or_else(|| {
+            Error::Config("set XDG_CONFIG_HOME or HOME to locate Brave's configuration".into())
+        })?;
+    Ok(config
+        .join("BraveSoftware")
+        .join(browser_directory)
+        .join("NativeMessagingHosts"))
 }
 
 pub fn valid_extension_origin(origin: &str) -> bool {
@@ -70,29 +75,44 @@ pub async fn run_from_args() -> Result<()> {
         command: Command::SubscribeWebsiteRules,
     };
     socket.write_all(&encode_request_frame(&request)?).await?;
-    let (mut socket_read, _) = socket.into_split();
+    let (socket_read, mut socket_write) = socket.into_split();
+    let mut socket_read = BufReader::new(socket_read);
     let mut stdout = tokio::io::stdout();
-    loop {
-        tokio::select! {
-            frame = read_frame(&mut stdin) => {
-                match frame {
-                    Ok(Some(payload)) if payload.len() <= MAX_FRAME => {
-                        if serde_json::from_slice::<serde_json::Value>(&payload).is_err() { return Err(Error::Protocol("invalid extension message".into())); }
-                    }
-                    Ok(None) => return Ok(()),
-                    Ok(Some(_)) => return Err(Error::Protocol("extension message exceeds size limit".into())),
-                    Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
-                    Err(error) => return Err(Error::Io(error)),
-                }
+    let browser_to_daemon = async {
+        while let Some(payload) = read_frame(&mut stdin).await? {
+            let acknowledgement: RuleAcknowledgement = serde_json::from_slice(&payload)?;
+            if acknowledgement.version != VERSION {
+                return Err(Error::Protocol(
+                    "unsupported extension acknowledgement version".into(),
+                ));
             }
-            line = crate::ipc::protocol::read_bounded_line(&mut socket_read) => {
-                let line = line?;
-                let snapshot: RuleSnapshot = serde_json::from_slice(&line)?;
-                if snapshot.version != 1 { return Err(Error::Protocol("unsupported daemon website rule version".into())); }
-                let payload = serde_json::to_vec(&snapshot)?;
-                write_frame(&mut stdout, &payload).await?;
-            }
+            let mut line = serde_json::to_vec(&acknowledgement)?;
+            line.push(b'\n');
+            socket_write.write_all(&line).await?;
         }
+        Ok(())
+    };
+    let daemon_to_browser = async {
+        loop {
+            let line = match crate::ipc::protocol::read_bounded_line(&mut socket_read).await {
+                Ok(line) => line,
+                Err(Error::Io(error)) if error.kind() == io::ErrorKind::UnexpectedEof => {
+                    return Ok(());
+                }
+                Err(error) => return Err(error),
+            };
+            let snapshot: RuleSnapshot = serde_json::from_slice(&line)?;
+            if snapshot.version != VERSION {
+                return Err(Error::Protocol(
+                    "unsupported daemon website rule version".into(),
+                ));
+            }
+            write_frame(&mut stdout, &serde_json::to_vec(&snapshot)?).await?;
+        }
+    };
+    tokio::select! {
+        result = browser_to_daemon => result,
+        result = daemon_to_browser => result,
     }
 }
 

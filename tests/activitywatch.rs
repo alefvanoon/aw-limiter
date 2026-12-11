@@ -57,7 +57,7 @@ fn explicit_bucket_override_must_exist_and_be_a_window_bucket() {
 }
 
 #[test]
-fn ambiguous_window_buckets_require_explicit_selection() {
+fn remote_window_buckets_are_not_used_for_local_auto_selection() {
     let buckets = BTreeMap::from([
         (
             "window-a".into(),
@@ -72,6 +72,24 @@ fn ambiguous_window_buckets_require_explicit_selection() {
     let error = select_window_bucket(&buckets, "unknown-host", "auto")
         .expect_err("ambiguous discovery should not pick an arbitrary history bucket");
 
+    assert!(error.to_string().contains("not found"));
+}
+
+#[test]
+fn multiple_local_window_buckets_require_explicit_selection() {
+    let buckets = BTreeMap::from([
+        (
+            "window-a".into(),
+            metadata("custom-window-a", "currentwindow", "local"),
+        ),
+        (
+            "window-b".into(),
+            metadata("custom-window", "currentwindow", "local"),
+        ),
+    ]);
+
+    let error = select_window_bucket(&buckets, "local", "auto")
+        .expect_err("ambiguous local histories should require an explicit choice");
     assert!(error.to_string().contains("ambiguous"));
 }
 
@@ -103,6 +121,36 @@ fn missing_afk_bucket_is_explicit_for_active_time_budgets() {
     )]);
 
     assert_eq!(select_afk_bucket(&buckets, "boqche", "auto").unwrap(), None);
+}
+
+#[test]
+fn an_afk_bucket_from_another_device_is_not_a_fallback() {
+    let buckets = BTreeMap::from([(
+        "aw-watcher-afk-remote".into(),
+        metadata("aw-watcher-afk", "afkstatus", "remote"),
+    )]);
+
+    assert_eq!(select_afk_bucket(&buckets, "local", "auto").unwrap(), None);
+    assert!(select_afk_bucket(&buckets, "local", "aw-watcher-afk-remote").is_err());
+}
+
+#[test]
+fn prefers_custom_local_window_watcher_over_remote_default() {
+    let buckets = BTreeMap::from([
+        (
+            "aw-watcher-window-remote".into(),
+            metadata("aw-watcher-window", "currentwindow", "remote"),
+        ),
+        (
+            "custom-window".into(),
+            metadata("aw-watcher-other", "currentwindow", "local"),
+        ),
+    ]);
+
+    assert_eq!(
+        select_window_bucket(&buckets, "local", "auto").unwrap(),
+        "custom-window"
+    );
 }
 
 #[test]

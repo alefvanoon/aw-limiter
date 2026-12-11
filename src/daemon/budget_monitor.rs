@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use chrono::{Local, NaiveDate};
 use tokio::{
     sync::{mpsc, watch},
-    time::sleep,
+    time::{Instant, sleep_until},
 };
 
 use crate::{
@@ -10,7 +11,7 @@ use crate::{
     config::{ActivityWatchConfig, AppConfig},
     dashboard::DashboardPolicy,
     enforcement::{
-        budget::{BUDGET_POLL_INTERVAL, apps_over_budget, local_day_bounds},
+        budget::{BUDGET_POLL_INTERVAL, apps_over_budget, local_day_bounds, local_day_start},
         matcher::ApplicationMatcher,
     },
     error::{Error, Result},
@@ -52,82 +53,81 @@ impl BudgetRules {
         !self.apps.is_empty()
     }
 
-    fn active(&self) -> bool {
-        self.enabled() || !self.site_limits.is_empty()
+    pub fn website_enabled(&self) -> bool {
+        !self.site_limits.is_empty()
+    }
+
+    fn enabled_for(&self, kind: BudgetKind) -> bool {
+        match kind {
+            BudgetKind::Apps => self.enabled(),
+            BudgetKind::Websites => self.website_enabled(),
+        }
     }
 
     async fn evaluate(
         &self,
         client: &Result<ActivityWatchClient>,
-    ) -> (Result<BTreeSet<String>>, Result<BTreeSet<String>>) {
-        if !self.enabled() && self.site_limits.is_empty() {
-            return (Ok(BTreeSet::new()), Ok(BTreeSet::new()));
+        kind: BudgetKind,
+        now: chrono::DateTime<Local>,
+    ) -> Result<BTreeSet<String>> {
+        if !self.enabled_for(kind) {
+            return Ok(BTreeSet::new());
         }
         let client = client
             .as_ref()
-            .map_err(|error| Error::ActivityWatchUnavailable(error.to_string()));
-        let client = match client {
-            Ok(client) => client,
-            Err(error) => {
-                let message = error.to_string();
-                return (
-                    Err(Error::ActivityWatchUnavailable(message.clone())),
-                    Err(Error::ActivityWatchUnavailable(message)),
+            .map_err(|error| Error::ActivityWatchUnavailable(error.to_string()))?;
+        let (start, end) = local_day_bounds(now)?;
+        match kind {
+            BudgetKind::Apps => {
+                let (_, usage) = client.app_usage(&start, &end).await?;
+                let matcher = ApplicationMatcher::new(
+                    self.apps
+                        .iter()
+                        .map(|(key, app)| (key.clone(), app.aliases.clone()))
+                        .collect(),
                 );
+                Ok(apps_over_budget(&self.apps, &matcher, &usage))
             }
-        };
-        let bounds = local_day_bounds(chrono::Local::now());
-        let (start, end) = match bounds {
-            Ok(bounds) => bounds,
-            Err(error) => {
-                let message = error.to_string();
-                return (
-                    Err(Error::BudgetPeriod(message.clone())),
-                    Err(Error::BudgetPeriod(message)),
-                );
+            BudgetKind::Websites => {
+                let (_, usage) = client.website_usage(&start, &end).await?;
+                Ok(crate::website::over_limit(&self.site_limits, &usage))
             }
-        };
-        let apps = if self.apps.is_empty() {
-            Ok(BTreeSet::new())
-        } else {
-            match client.app_usage(&start, &end).await {
-                Ok((_, usage)) => {
-                    let matcher = ApplicationMatcher::new(
-                        self.apps
-                            .iter()
-                            .map(|(key, app)| (key.clone(), app.aliases.clone()))
-                            .collect(),
-                    );
-                    Ok(apps_over_budget(&self.apps, &matcher, &usage))
-                }
-                Err(error) => Err(error),
-            }
-        };
-        let sites = if self.site_limits.is_empty() {
-            Ok(BTreeSet::new())
-        } else {
-            match client.website_usage(&start, &end).await {
-                Ok((_, usage)) => Ok(crate::website::over_limit(&self.site_limits, &usage)),
-                Err(error) => Err(error),
-            }
-        };
-        (apps, sites)
+        }
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum BudgetKind {
+    Apps,
+    Websites,
 }
 
 pub(super) struct BudgetEvaluation {
     pub revision: u64,
-    pub enabled: bool,
-    pub blocked: Result<BTreeSet<String>>,
-    pub blocked_sites: Result<BTreeSet<String>>,
+    pub date: NaiveDate,
+    pub kind: BudgetKind,
+    /// A day change is delivered before starting its first query.
+    pub blocked: Option<Result<BTreeSet<String>>>,
 }
 
 pub(super) async fn monitor(
+    rules: watch::Receiver<BudgetRules>,
+    evaluations: mpsc::Sender<BudgetEvaluation>,
+) {
+    tokio::join!(
+        monitor_kind(BudgetKind::Apps, rules.clone(), evaluations.clone()),
+        monitor_kind(BudgetKind::Websites, rules, evaluations),
+    );
+}
+
+async fn monitor_kind(
+    kind: BudgetKind,
     mut rules: watch::Receiver<BudgetRules>,
     evaluations: mpsc::Sender<BudgetEvaluation>,
 ) {
     let mut config = rules.borrow().activitywatch.clone();
     let mut client = ActivityWatchClient::new(&config);
+    let mut announced = None;
 
     loop {
         let current = rules.borrow_and_update().clone();
@@ -136,27 +136,135 @@ pub(super) async fn monitor(
             client = ActivityWatchClient::new(&config);
         }
 
+        let now = Local::now();
+        let date = now.date_naive();
+        let enabled = current.enabled_for(kind);
+        if enabled && announced != Some((date, current.revision)) {
+            let evaluation = BudgetEvaluation {
+                revision: current.revision,
+                date,
+                kind,
+                blocked: None,
+            };
+            if evaluations.send(evaluation).await.is_err() {
+                return;
+            }
+            announced = Some((date, current.revision));
+        }
+        let next_day = date.succ_opt().and_then(local_day_start);
+        let rollover = next_day
+            .and_then(|next_day| (next_day - now).to_std().ok())
+            .filter(|delay| !delay.is_zero())
+            .map(|delay| Instant::now() + delay);
+
         let blocked = tokio::select! {
             changed = rules.changed() => {
                 if changed.is_err() { return; }
                 continue;
             }
-            blocked = current.evaluate(&client) => blocked,
+            _ = sleep_until(rollover.unwrap_or_else(Instant::now)), if enabled && rollover.is_some() => {
+                continue;
+            }
+            blocked = current.evaluate(&client, kind, now) => blocked,
         };
         let evaluation = BudgetEvaluation {
             revision: current.revision,
-            enabled: current.enabled(),
-            blocked: blocked.0,
-            blocked_sites: blocked.1,
+            date,
+            kind,
+            blocked: Some(blocked),
         };
         if evaluations.send(evaluation).await.is_err() {
             return;
         }
+        let next_poll = Instant::now() + BUDGET_POLL_INTERVAL;
         tokio::select! {
             changed = rules.changed() => {
                 if changed.is_err() { return; }
             }
-            _ = sleep(BUDGET_POLL_INTERVAL), if current.active() => {}
+            _ = sleep_until(rollover.map_or(next_poll, |deadline| deadline.min(next_poll))), if enabled => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{
+        Json, Router,
+        routing::{get, post},
+    };
+    use serde_json::{Value, json};
+    use tokio::{net::TcpListener, time::timeout};
+
+    use crate::dashboard::ManagedAppProfile;
+
+    #[tokio::test]
+    async fn a_slow_website_query_does_not_delay_app_budget_results() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}/", listener.local_addr().unwrap());
+        let app = Router::new()
+            .route(
+                "/api/0/info",
+                get(|| async { Json(json!({"hostname": "test"})) }),
+            )
+            .route(
+                "/api/0/buckets/",
+                get(|| async {
+                    Json(json!({
+                        "window": {"type": "currentwindow", "hostname": "test"},
+                        "afk": {"type": "afkstatus", "hostname": "test"},
+                        "aw-watcher-web-brave_test": {"type": "web.tab.current", "hostname": "test"}
+                    }))
+                }),
+            )
+            .route(
+                "/api/0/query/",
+                post(|Json(query): Json<Value>| async move {
+                    if query.to_string().contains("aw-watcher-web-brave_test") {
+                        std::future::pending::<()>().await;
+                    }
+                    Json(json!([[{
+                        "timestamp": "2026-01-01T10:00:00Z",
+                        "duration": 120,
+                        "data": {"app": "Code"}
+                    }]]))
+                }),
+            );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let mut policy = DashboardPolicy::default();
+        policy.settings.activitywatch.base_url = base_url;
+        policy.app_profiles.insert(
+            "code".into(),
+            ManagedAppProfile {
+                name: "Code".into(),
+                aliases: vec!["Code".into()],
+            },
+        );
+        policy.daily_limits.insert("code".into(), 60);
+        policy.daily_site_limits.insert("example.org".into(), 60);
+        let (_rules, rules_rx) = watch::channel(BudgetRules::from_policy(0, &policy));
+        let (evaluations, mut results) = mpsc::channel(10);
+        let monitor = tokio::spawn(monitor(rules_rx, evaluations));
+
+        let result = timeout(std::time::Duration::from_secs(2), async {
+            while let Some(evaluation) = results.recv().await {
+                if evaluation.kind == BudgetKind::Apps {
+                    if let Some(result) = evaluation.blocked {
+                        return result;
+                    }
+                }
+            }
+            panic!("budget monitor exited");
+        })
+        .await;
+        monitor.abort();
+        server.abort();
+        assert_eq!(
+            result
+                .expect("app result should arrive while the website request is stalled")
+                .unwrap(),
+            BTreeSet::from(["code".to_owned()])
+        );
     }
 }

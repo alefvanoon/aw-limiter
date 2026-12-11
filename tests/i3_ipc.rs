@@ -2,7 +2,65 @@ use aw_limiter::desktop::backends::i3_sway::{
     MAX_IPC_FRAME, decode_header, encode_request, parse_tree, parse_window_event,
 };
 use aw_limiter::desktop::model::WindowEvent;
+use aw_limiter::desktop::{
+    backend::DesktopBackend, backends::i3_sway::I3SwayBackend, detection::BackendKind,
+};
 use serde_json::json;
+use std::time::Duration;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{UnixListener, UnixStream},
+};
+
+async fn request_type(stream: &mut UnixStream) -> u32 {
+    let mut header = [0; 14];
+    stream.read_exact(&mut header).await.unwrap();
+    let (kind, len) = decode_header(&header).unwrap();
+    let mut payload = vec![0; len as usize];
+    stream.read_exact(&mut payload).await.unwrap();
+    kind
+}
+
+#[tokio::test]
+async fn mismatched_i3_response_retires_the_command_connection() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("i3.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    let server = tokio::spawn(async move {
+        let (mut original, _) = listener.accept().await.unwrap();
+        assert_eq!(request_type(&mut original).await, 7);
+        original.write_all(&encode_request(7, b"{}")).await.unwrap();
+        assert_eq!(request_type(&mut original).await, 4);
+        original.write_all(&encode_request(0, b"{}")).await.unwrap();
+
+        let (mut replacement, _) = listener.accept().await.unwrap();
+        assert_eq!(request_type(&mut replacement).await, 7);
+        replacement
+            .write_all(&encode_request(7, b"{}"))
+            .await
+            .unwrap();
+        assert_eq!(request_type(&mut replacement).await, 4);
+        replacement
+            .write_all(&encode_request(4, br#"{"type":"root","nodes":[]}"#))
+            .await
+            .unwrap();
+    });
+    let backend = I3SwayBackend::connect(path, BackendKind::I3).await.unwrap();
+    assert!(
+        backend
+            .list_windows()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("expected 4")
+    );
+    let windows = tokio::time::timeout(Duration::from_secs(2), backend.list_windows())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(windows.is_empty());
+    server.await.unwrap();
+}
 
 #[test]
 fn rejects_bad_i3_magic() {
@@ -55,8 +113,10 @@ fn tree_parser_finds_tiled_and_floating_windows() {
     assert_eq!(windows[0].app_id.as_deref(), Some("firefox"));
     assert_eq!(windows[0].workspace.as_deref(), Some("2:web"));
     assert!(windows[0].focused);
+    assert_eq!(windows[0].floating, Some(false));
     assert_eq!(windows[1].class.as_deref(), Some("Mail"));
     assert_eq!(windows[1].instance.as_deref(), Some("mail"));
+    assert_eq!(windows[1].floating, Some(true));
 }
 
 #[test]
@@ -80,18 +140,48 @@ fn tree_parser_preserves_user_scratchpad_state() {
 fn tree_parser_recognizes_aw_limiter_scratchpad_and_original_workspace() {
     let tree = json!({
         "type": "root", "nodes": [{
-            "type": "workspace", "name": "__i3_scratch", "nodes": [{
-                "id": 56, "type": "con", "name": "Browser", "app_id": "firefox", "pid": 303,
-                "nodes": [], "floating_nodes": [], "scratchpad_state": "changed",
-                "marks": ["aw-limiter:9a51039b-51b6-4e56-a221-81b7b7f5ebc3:56:74657374"]
-            }], "floating_nodes": []
+            "type": "workspace", "name": "__i3_scratch", "nodes": [], "floating_nodes": [{
+                "id": 50, "type": "floating_con", "scratchpad_state": "changed", "nodes": [{
+                    "id": 56, "type": "con", "name": "Browser", "app_id": "firefox", "pid": 303,
+                    "nodes": [], "floating_nodes": [], "scratchpad_state": "none",
+                    "marks": ["aw-limiter:9a51039b-51b6-4e56-a221-81b7b7f5ebc3:56:74657374"]
+                }]
+            }]
         }]
     });
 
     let windows = parse_tree(&tree, "session-new", "i3").expect("tree should parse");
 
+    assert!(windows[0].scratchpad);
     assert!(windows[0].managed_hidden);
-    assert_eq!(windows[0].workspace.as_deref(), Some("test"));
+    assert_eq!(windows[0].workspace.as_deref(), Some("__i3_scratch"));
+    assert_eq!(windows[0].floating, Some(true));
+    assert!(
+        windows[0]
+            .backend_tag
+            .as_deref()
+            .unwrap()
+            .ends_with(":74657374")
+    );
+}
+
+#[test]
+fn sway_shown_scratchpad_member_is_owned_but_not_hidden() {
+    let tree = json!({
+        "type": "root", "nodes": [{
+            "type": "workspace", "name": "other", "floating_nodes": [{
+                "id": 56, "type": "floating_con", "app_id": "firefox",
+                "scratchpad_state": "fresh", "focused": true,
+                "marks": ["aw-limiter:9a51039b-51b6-4e56-a221-81b7b7f5ebc3:56:74657374"]
+            }]
+        }]
+    });
+    let windows = parse_tree(&tree, "session", "sway").unwrap();
+    assert!(windows[0].scratchpad);
+    assert!(!windows[0].managed_hidden);
+    assert_eq!(windows[0].floating, Some(true));
+    assert!(windows[0].backend_tag.is_some());
+    assert_eq!(windows[0].workspace.as_deref(), Some("other"));
 }
 
 #[test]

@@ -102,7 +102,11 @@ pub enum TimerCommand {
     Pause,
     Resume,
     Reset,
+    ResetFocusMode,
     End,
+    SelectFocusMode {
+        mode: FocusModeKind,
+    },
     StartFocusMode,
     PauseFocusMode,
     ResumeFocusMode,
@@ -218,18 +222,7 @@ impl Timer {
             }
             Err(error) => return Err(error.into()),
         };
-        let mut timer: Self = serde_json::from_slice(&contents)?;
-        if timer.focus_mode.mode == FocusModeKind::Countdown
-            && matches!(
-                timer.focus_mode.interval,
-                Interval::Idle | Interval::Completed
-            )
-        {
-            timer.focus_mode.mode = FocusModeKind::Timer;
-            timer.focus_mode.interval = Interval::Idle;
-            timer.focus_mode.session_ms = 0;
-            timer.focus_mode.timer_elapsed_ms = 0;
-        }
+        let timer: Self = serde_json::from_slice(&contents)?;
         timer.durations.validate()?;
         let session_valid = (MINUTE_MS..=180 * MINUTE_MS).contains(&timer.session_ms);
         let valid = match timer.interval {
@@ -356,12 +349,19 @@ impl Timer {
     }
 
     pub(crate) fn expire_focus_mode(&mut self, now: i64) -> Option<()> {
-        if now < self.focus_mode_deadline_ms()? {
+        let deadline = self.focus_mode_deadline_ms()?;
+        if now < deadline {
             return None;
         }
+        let elapsed = self.focus_mode_elapsed(deadline);
+        self.record_focus_mode_elapsed(deadline);
         self.focus_mode.interval = Interval::Completed;
-        self.focus_mode.mode = FocusModeKind::Timer;
-        self.focus_mode.timer_elapsed_ms = self.focus_mode.session_ms;
+        self.focus_mode.timer_elapsed_ms = elapsed;
+        let day = self
+            .days
+            .entry(local_date(deadline).to_string())
+            .or_default();
+        day.completed = day.completed.saturating_add(1);
         Some(())
     }
 
@@ -374,7 +374,34 @@ impl Timer {
             self.interval,
             Interval::Running { .. } | Interval::Paused { .. }
         );
+        let focus_mode_active = matches!(
+            self.focus_mode.interval,
+            Interval::Running { .. } | Interval::Paused { .. }
+        );
         match command {
+            TimerCommand::Start {
+                mode: TimerMode::Focus,
+            } if focus_mode_active => {
+                return Err(Error::Config(
+                    "end Focus Mode before starting a Pomodoro session".into(),
+                ));
+            }
+            TimerCommand::StartFocusMode if active && self.mode == TimerMode::Focus => {
+                return Err(Error::Config(
+                    "end the Pomodoro session before starting Focus Mode".into(),
+                ));
+            }
+            TimerCommand::SelectFocusMode { .. } if focus_mode_active => {
+                return Err(Error::Config(
+                    "pause and end Focus Mode before changing its timer mode".into(),
+                ));
+            }
+            TimerCommand::SelectFocusMode { mode } => {
+                self.focus_mode.mode = mode;
+                self.focus_mode.interval = Interval::Idle;
+                self.focus_mode.session_ms = 0;
+                self.focus_mode.timer_elapsed_ms = 0;
+            }
             TimerCommand::Select { .. } | TimerCommand::Start { .. } if active => {
                 return Err(Error::Config(
                     "end the current session before starting or selecting another".into(),
@@ -408,6 +435,12 @@ impl Timer {
                 self.record_elapsed(now);
                 self.interval = Interval::Idle;
             }
+            TimerCommand::ResetFocusMode => {
+                self.record_focus_mode_elapsed(now);
+                self.focus_mode.interval = Interval::Idle;
+                self.focus_mode.session_ms = 0;
+                self.focus_mode.timer_elapsed_ms = 0;
+            }
             TimerCommand::Configure {
                 focus,
                 short_break,
@@ -424,34 +457,29 @@ impl Timer {
                 self.durations = durations;
             }
             TimerCommand::StartFocusMode => {
-                if matches!(
-                    self.focus_mode.interval,
-                    Interval::Running { .. } | Interval::Paused { .. }
-                ) {
-                    return Err(Error::Config("Focus Mode is already active".into()));
-                }
-                self.focus_mode.mode = FocusModeKind::Timer;
                 self.focus_mode.timer_elapsed_ms = 0;
-                self.focus_mode.session_ms = 0;
+                self.focus_mode.session_ms = if self.focus_mode.mode == FocusModeKind::Countdown {
+                    i64::from(self.durations.focus_mode) * MINUTE_MS
+                } else {
+                    0
+                };
                 self.focus_mode.interval = Interval::Running {
                     started_ms: now,
-                    deadline_ms: now,
+                    deadline_ms: now + self.focus_mode.session_ms,
                 };
             }
             TimerCommand::PauseFocusMode
                 if matches!(self.focus_mode.interval, Interval::Running { .. }) =>
             {
                 let elapsed = self.focus_mode_elapsed(now);
-                if self.focus_mode.mode == FocusModeKind::Countdown {
-                    self.focus_mode.interval = Interval::Paused {
-                        remaining_ms: self.focus_mode_remaining(now),
-                    };
+                let remaining_ms = if self.focus_mode.mode == FocusModeKind::Countdown {
+                    self.focus_mode_remaining(now)
                 } else {
-                    self.focus_mode.interval = Interval::Paused {
-                        remaining_ms: elapsed,
-                    };
-                    self.focus_mode.timer_elapsed_ms = 0;
-                }
+                    elapsed
+                };
+                self.record_focus_mode_elapsed(now);
+                self.focus_mode.interval = Interval::Paused { remaining_ms };
+                self.focus_mode.timer_elapsed_ms = elapsed;
             }
             TimerCommand::ResumeFocusMode
                 if matches!(self.focus_mode.interval, Interval::Paused { .. }) =>
@@ -470,30 +498,32 @@ impl Timer {
                         deadline_ms: now + remaining_ms,
                     };
                 } else {
-                    self.focus_mode.timer_elapsed_ms = remaining_ms;
                     self.focus_mode.interval = Interval::Running {
                         started_ms: now,
                         deadline_ms: now,
                     };
                 }
             }
-            TimerCommand::EndFocusMode => {
-                match (self.focus_mode.mode, self.focus_mode.interval) {
-                    (FocusModeKind::Timer, Interval::Running { .. }) => {
-                        self.focus_mode.timer_elapsed_ms = self.focus_mode_elapsed(now);
-                        self.focus_mode.interval = Interval::Completed;
-                    }
-                    (FocusModeKind::Timer, Interval::Paused { remaining_ms }) => {
-                        self.focus_mode.timer_elapsed_ms = remaining_ms;
-                        self.focus_mode.interval = Interval::Completed;
-                    }
-                    _ => {
-                        self.focus_mode.interval = Interval::Idle;
-                        self.focus_mode.timer_elapsed_ms = 0;
-                    }
+            TimerCommand::EndFocusMode => match self.focus_mode.interval {
+                Interval::Running { .. } => {
+                    self.focus_mode.timer_elapsed_ms = self.focus_mode_elapsed(now);
+                    self.record_focus_mode_elapsed(now);
+                    self.focus_mode.interval = Interval::Completed;
                 }
-                self.focus_mode.mode = FocusModeKind::Timer;
-            }
+                Interval::Paused { remaining_ms } => {
+                    self.focus_mode.timer_elapsed_ms =
+                        if self.focus_mode.mode == FocusModeKind::Countdown {
+                            self.focus_mode.session_ms - remaining_ms
+                        } else {
+                            remaining_ms
+                        };
+                    self.focus_mode.interval = Interval::Completed;
+                }
+                Interval::Idle | Interval::Completed => {
+                    self.focus_mode.interval = Interval::Idle;
+                    self.focus_mode.timer_elapsed_ms = 0;
+                }
+            },
             TimerCommand::PauseFocusMode => {
                 return Err(Error::Config(
                     "only a running Focus Mode can be paused".into(),
@@ -524,6 +554,18 @@ impl Timer {
             if self.mode == TimerMode::Focus {
                 add_elapsed(&mut live_days, started_ms, now.min(deadline_ms));
             }
+        }
+        if let Interval::Running {
+            started_ms,
+            deadline_ms,
+        } = self.focus_mode.interval
+        {
+            let end = if self.focus_mode.mode == FocusModeKind::Countdown {
+                now.min(deadline_ms)
+            } else {
+                now
+            };
+            add_elapsed(&mut live_days, started_ms, end);
         }
         let today = local_date(now);
         let week: Vec<_> = (0..7)
@@ -578,6 +620,21 @@ impl Timer {
                 .saturating_add(now.saturating_sub(started_ms).max(0)),
             Interval::Paused { remaining_ms } => remaining_ms,
             Interval::Completed => self.focus_mode.timer_elapsed_ms,
+        }
+    }
+
+    fn record_focus_mode_elapsed(&mut self, now: i64) {
+        if let Interval::Running {
+            started_ms,
+            deadline_ms,
+        } = self.focus_mode.interval
+        {
+            let end = if self.focus_mode.mode == FocusModeKind::Countdown {
+                now.min(deadline_ms)
+            } else {
+                now
+            };
+            add_elapsed(&mut self.days, started_ms, end);
         }
     }
 
@@ -815,6 +872,7 @@ mod tests {
         let view = timer.view(start + 150_000).focus_mode;
         assert_eq!(view.phase, TimerPhase::Completed);
         assert_eq!(view.elapsed_ms, 62_000);
+        assert_eq!(timer.view(start + 150_000).today.focus_seconds, 62);
         assert!(!timer.focusing());
     }
 
@@ -833,14 +891,91 @@ mod tests {
     }
 
     #[test]
-    fn focus_mode_no_longer_accepts_a_countdown_selector() {
+    fn focus_mode_can_switch_between_timer_and_countdown() {
+        let select: TimerCommand =
+            serde_json::from_str(r#"{"action":"select_focus_mode","mode":"countdown"}"#).unwrap();
+        let start = Local::now().timestamp_millis();
+        let mut timer = Timer::default();
+        timer.apply(select, start).unwrap();
+        timer.apply(TimerCommand::StartFocusMode, start).unwrap();
+        let view = timer.view(start + 12_000).focus_mode;
+        assert_eq!(view.mode, FocusModeKind::Countdown);
+        assert_eq!(view.remaining_ms, 60 * MINUTE_MS - 12_000);
+        assert_eq!(view.elapsed_ms, 12_000);
+    }
+
+    #[test]
+    fn focus_mode_cannot_overlap_a_pomodoro_and_double_count_activity() {
+        let start = Local::now().timestamp_millis();
+        let mut timer = Timer::default();
+        timer.apply(TimerCommand::StartFocusMode, start).unwrap();
         assert!(
-            serde_json::from_str::<TimerCommand>(
-                r#"{"action":"select_focus_mode","mode":"countdown"}"#
-            )
-            .is_err()
+            timer
+                .apply(
+                    TimerCommand::Start {
+                        mode: TimerMode::Focus
+                    },
+                    start
+                )
+                .is_err()
         );
-        let start: TimerCommand = serde_json::from_str(r#"{"action":"start_focus_mode"}"#).unwrap();
-        assert!(matches!(start, TimerCommand::StartFocusMode));
+        timer
+            .apply(TimerCommand::PauseFocusMode, start + 2_000)
+            .unwrap();
+        assert_eq!(timer.view(start + 30_000).today.focus_seconds, 2);
+        assert!(
+            timer
+                .apply(
+                    TimerCommand::Start {
+                        mode: TimerMode::Focus
+                    },
+                    start + 30_000
+                )
+                .is_err()
+        );
+        timer
+            .apply(TimerCommand::EndFocusMode, start + 30_000)
+            .unwrap();
+        assert_eq!(timer.view(start + 40_000).today.focus_seconds, 2);
+    }
+
+    #[test]
+    fn focus_mode_can_run_alongside_a_break_timer() {
+        let start = Local::now().timestamp_millis();
+        let mut timer = Timer::default();
+        timer
+            .apply(
+                TimerCommand::Start {
+                    mode: TimerMode::ShortBreak,
+                },
+                start,
+            )
+            .unwrap();
+        timer.apply(TimerCommand::StartFocusMode, start).unwrap();
+        assert!(timer.focusing());
+        assert_eq!(timer.view(start + 5_000).phase, TimerPhase::Running);
+        assert_eq!(
+            timer.view(start + 5_000).focus_mode.phase,
+            TimerPhase::Running
+        );
+    }
+
+    #[test]
+    fn completed_countdown_records_elapsed_focus_and_one_session() {
+        let start = Local::now().timestamp_millis();
+        let mut timer = Timer::default();
+        timer
+            .apply(
+                TimerCommand::SelectFocusMode {
+                    mode: FocusModeKind::Countdown,
+                },
+                start,
+            )
+            .unwrap();
+        timer.apply(TimerCommand::StartFocusMode, start).unwrap();
+        let deadline = timer.focus_mode_deadline_ms().unwrap();
+        assert_eq!(timer.expire_focus_mode(deadline), Some(()));
+        assert_eq!(timer.view(deadline).today.focus_seconds, 60 * 60);
+        assert_eq!(timer.view(deadline).today.completed, 1);
     }
 }

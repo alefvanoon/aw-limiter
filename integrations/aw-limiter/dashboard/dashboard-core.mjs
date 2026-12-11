@@ -130,20 +130,63 @@ export function minutesToSeconds(value) {
   return minutes * 60;
 }
 
-export function usageForWebsiteHost(sites, host, available = true) {
-  if (!available) return null;
-  return sites
-    .filter((site) => site.host === host || site.host.endsWith(`.${host}`))
-    .reduce((total, site) => total + (Number.isFinite(site.seconds) ? site.seconds : 0), 0);
+export function indexWebsiteUsage(sites) {
+  const index = new Map();
+  for (const {host, seconds} of sites) {
+    if (!Number.isFinite(seconds)) continue;
+    let suffix = host;
+    while (suffix) {
+      index.set(suffix, (index.get(suffix) ?? 0) + seconds);
+      const dot = suffix.indexOf('.');
+      if (dot === -1) break;
+      suffix = suffix.slice(dot + 1);
+    }
+  }
+  return index;
 }
 
-export function websiteHosts(sites, focusSites, dailyLimits, edits) {
+export function websiteHosts(sites, focusSites, dailyLimits, ...drafts) {
   return [...new Set([
     ...sites.map((site) => site.host),
     ...focusSites,
     ...Object.keys(dailyLimits),
-    ...edits.keys(),
+    ...drafts.flatMap(draft => [...draft.keys()]),
   ])].sort();
+}
+
+export function applySiteEdits(policy, edits) {
+  const focusSites = new Set(policy.focus_sites ?? []);
+  const limits = new Map(Object.entries(policy.daily_site_limits ?? {}));
+  for (const [host, edit] of edits) {
+    if (edit.invalid) throw new Error(`Enter whole minutes for ${host}, or leave its daily limit empty.`);
+    if (edit.focus === true) focusSites.add(host);
+    if (edit.focus === false) focusSites.delete(host);
+    if (edit.limitMinutes !== undefined) {
+      const seconds = minutesToSeconds(edit.limitMinutes.trim());
+      if (seconds === null) limits.delete(host);
+      else limits.set(host, seconds);
+    }
+  }
+  return {...policy, focus_sites: [...focusSites], daily_site_limits: Object.fromEntries(limits)};
+}
+
+export function websiteEnforcementLabel(status) {
+  const bridge = status?.website_enforcement;
+  if (!bridge?.connected) return 'Connect the Brave extension to block websites.';
+  if (bridge.state === 'failed') return `Brave failed to apply website rules${bridge.error ? `: ${bridge.error}` : '.'}`;
+  if (bridge.state !== 'applied') return 'Brave is applying website rules…';
+  return '';
+}
+
+export function focusStartIssue(policy, status, {requireTargets = false} = {}) {
+  if (!policy) return 'Distraction settings are unavailable.';
+  const apps = Boolean(policy.focus_apps?.length);
+  const sites = Boolean(policy.focus_sites?.length);
+  if (requireTargets && !apps && !sites) return 'Select an app or website to restrict during Focus.';
+  if (apps && (!status?.focus_enforcement_available || !policyMatchesStatus(policy, status))) {
+    return 'Selected apps cannot be closed right now. Check Diagnostics in Settings.';
+  }
+  return sites ? websiteEnforcementLabel(status) : '';
 }
 
 export function applyAppEdits(policy, edits) {
@@ -153,7 +196,8 @@ export function applyAppEdits(policy, edits) {
     if (edit.focus === true) focusApps.add(key);
     if (edit.focus === false) focusApps.delete(key);
     if (edit.limitMinutes !== undefined) {
-      const seconds = minutesToSeconds(edit.limitMinutes.trim());
+      const minutes = String(edit.limitMinutes).trim();
+      const seconds = minutes === '' ? null : minutesToSeconds(minutes);
       if (seconds === null) delete dailyLimits[key];
       else dailyLimits[key] = seconds;
     }

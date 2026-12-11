@@ -81,3 +81,33 @@ fn budget_interval_uses_local_midnight_and_current_time() {
     assert_eq!(start.second(), 0);
     assert!(end >= start);
 }
+
+#[test]
+fn budget_interval_starts_at_first_valid_local_time_when_midnight_is_skipped() {
+    const CHILD: &str = "AW_LIMITER_TEST_HAVANA";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "budget_interval_starts_at_first_valid_local_time_when_midnight_is_skipped",
+            ])
+            .env(CHILD, "1")
+            .env("TZ", "America/Havana")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    let now = chrono::DateTime::parse_from_rfc3339("2026-03-08T06:30:00Z")
+        .unwrap()
+        .with_timezone(&Local);
+    let (start, end) = local_day_bounds(now).unwrap();
+    assert_eq!(start, "2026-03-08T01:00:00-04:00");
+    assert_eq!(end, "2026-03-08T02:30:00-04:00");
+}

@@ -3,7 +3,7 @@ use std::{
     time::Duration,
 };
 
-use chrono::{DateTime, Local, TimeZone};
+use chrono::{DateTime, Local, NaiveDate, TimeZone};
 
 use crate::{
     activitywatch::AppUsage,
@@ -34,13 +34,44 @@ pub fn apps_over_budget(
 }
 
 pub fn local_day_bounds(now: DateTime<Local>) -> Result<(String, String)> {
-    let midnight = now
-        .date_naive()
-        .and_hms_opt(0, 0, 0)
-        .ok_or_else(|| Error::BudgetPeriod("local midnight is not representable".into()))?;
-    let start = Local
-        .from_local_datetime(&midnight)
-        .earliest()
-        .ok_or_else(|| Error::BudgetPeriod("local midnight does not exist".into()))?;
+    let start = local_day_start(now.date_naive())
+        .ok_or_else(|| Error::BudgetPeriod("local day has no representable start".into()))?;
     Ok((start.to_rfc3339(), now.to_rfc3339()))
+}
+
+pub(crate) fn local_day_start(date: NaiveDate) -> Option<DateTime<Local>> {
+    let center = date.and_hms_opt(12, 0, 0)?.and_utc().timestamp_millis();
+    let start = center.checked_sub(48 * 60 * 60 * 1000)?;
+    let end = center.checked_add(48 * 60 * 60 * 1000)?;
+    let is_date = |at_ms| {
+        Local
+            .timestamp_millis_opt(at_ms)
+            .single()
+            .is_some_and(|at| at.date_naive() == date)
+    };
+
+    // Search actual instants instead of constructing local midnight: some
+    // time zones skip midnight, and chrono can resolve that gap to the old
+    // offset. The broad range covers every UTC offset; the interval is then
+    // narrowed to the exact first millisecond of this local date.
+    let step = 15 * 60 * 1000;
+    let mut previous = start;
+    while previous < end {
+        let current = previous.saturating_add(step).min(end);
+        if is_date(current) {
+            let mut lower = previous;
+            let mut upper = current;
+            while upper - lower > 1 {
+                let middle = lower + (upper - lower) / 2;
+                if is_date(middle) {
+                    upper = middle;
+                } else {
+                    lower = middle;
+                }
+            }
+            return Local.timestamp_millis_opt(upper).single();
+        }
+        previous = current;
+    }
+    None
 }

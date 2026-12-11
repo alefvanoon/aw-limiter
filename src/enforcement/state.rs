@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::desktop::{backend::RestrictionReceipt, model::WindowId};
 
@@ -13,7 +13,7 @@ pub(crate) struct ControllerState {
     pub block_reasons: BTreeMap<String, BTreeSet<BlockReason>>,
     pub restricted_windows: HashMap<WindowId, RestrictedWindow>,
     pub close_requested: HashMap<WindowId, BTreeSet<String>>,
-    pub in_flight: HashSet<WindowId>,
+    pub focused_window: Option<WindowId>,
     pub connected: bool,
     pub focus_enabled: bool,
     pub budget_monitor_enabled: bool,

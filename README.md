@@ -85,7 +85,7 @@ An optional user service unit is available at [`integrations/systemd/aw-limiter.
 4. Restart Brave so it discovers the native host manifest.
 5. Install and enable ActivityWatch's `aw-watcher-web` extension in Brave to provide site-usage data.
 
-The native host manifest is placed under `~/.config/BraveSoftware/Brave-Browser/NativeMessagingHosts/`. Website blocking works without ActivityWatch history; daily website limits require a local Brave web bucket (or a generic Chromium bucket from an older watcher) and an AFK bucket.
+The native host manifest is placed under `~/.config/BraveSoftware/Brave-Browser/NativeMessagingHosts/`. Website blocking works without ActivityWatch history; daily website limits require a local Brave web bucket and a matching AFK bucket. Generic Chrome buckets are not used for Brave limits, so aw-limiter will not charge Chrome browsing to Brave.
 
 ## Usage
 
@@ -137,7 +137,7 @@ aw-limiter dashboard
 
 The dashboard has four views:
 
-- **Focus:** Pomodoro timer, breaks, and untimed Focus Mode.
+- **Focus:** Pomodoro timer and breaks, plus Focus Mode in elapsed Timer or configurable Countdown mode.
 - **Distractions:** choose applications or websites for Focus and set daily usage limits.
 - **Activity:** view available ActivityWatch usage.
 - **Settings:** configure timers, ActivityWatch, enforcement behavior, and diagnostics.
@@ -146,7 +146,7 @@ The daemon keeps the timer running when the dashboard is closed. Session timer s
 
 ### Focus and application limits
 
-The Pomodoro timer defaults to 25 minutes of Focus, a 5-minute Short Break, and a 15-minute Long Break. Focus Mode is an untimed session that restricts the selected applications and websites until it is paused or ended. Daily-limit restrictions run independently and remain active when Focus ends.
+The Pomodoro timer defaults to 25 minutes of Focus, a 5-minute Short Break, and a 15-minute Long Break. Focus Mode can count up or run a configurable countdown; either mode restricts the selected applications and websites until it is paused, reset, ended, or its countdown completes. Focus Mode and break timers can run together, while two active focus timers cannot overlap. Daily-limit restrictions run independently and remain active when Focus ends. Focus sessions, including Focus Mode elapsed time, contribute to daily and weekly focus totals.
 
 Application daily limits use ActivityWatch active time for the local calendar day, excluding time marked AFK. The daemon checks budgets at startup and every 60 seconds. If ActivityWatch is unavailable, it retains known budget blocks and reports the monitor state in the dashboard.
 
@@ -160,7 +160,7 @@ An environment is marked runtime-tested only after being exercised in that deskt
 
 | Environment | Implementation status | Runtime status |
 |---|---|---|
-| i3 / X11 | Implemented | Partially smoke-tested: window listing, focus, events, normal close, scratchpad hide and restore |
+| i3 / X11 | Implemented | Runtime-verified: window listing, focus, events, scratchpad hide and restore for tiled and floating windows |
 | Sway / Wayland | Implemented using i3-compatible IPC | Runtime verification pending |
 | Generic X11 (XFCE, Cinnamon, MATE, Openbox) | Not implemented | Not tested |
 | KDE Plasma | Not implemented; KWin bridge planned | Not tested |

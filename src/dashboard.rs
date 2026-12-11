@@ -241,6 +241,10 @@ pub struct DashboardStatus {
     pub backend: String,
     pub backend_healthy: bool,
     pub enforcement_available: bool,
+    #[serde(default)]
+    pub focus_enforcement_available: bool,
+    #[serde(default)]
+    pub capabilities: crate::desktop::capabilities::Capabilities,
     pub focus_enabled: bool,
     #[serde(default)]
     pub manual_focus_enabled: bool,
@@ -252,6 +256,12 @@ pub struct DashboardStatus {
     pub budget_monitor_enabled: bool,
     pub budget_monitor_healthy: bool,
     pub budget_blocked: Vec<String>,
+    #[serde(default)]
+    pub website_budget_enabled: bool,
+    #[serde(default)]
+    pub website_budget_healthy: bool,
+    #[serde(default)]
+    pub website_budget_blocked: Vec<String>,
     pub updated_at: String,
 }
 
