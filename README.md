@@ -246,7 +246,7 @@ cargo fmt --all -- --check
 cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked --all-targets --all-features
 cargo build --locked --release --all-features --bins
-node --test --test-timeout=10000 --test-force-exit integrations/aw-limiter/dashboard/*.test.mjs extensions/brave/*.test.mjs extensions/kwin/main.test.mjs
+node --test --test-timeout=10000 --test-force-exit --test-concurrency=1 integrations/aw-limiter/dashboard/*.test.mjs extensions/brave/*.test.mjs extensions/kwin/main.test.mjs
 ```
 
 The complete desktop and website integration matrix requires the appropriate graphical session, ActivityWatch, and Brave. Consult [`ARCHITECTURE.md`](ARCHITECTURE.md) and [`docs/manual-test-matrix.md`](docs/manual-test-matrix.md) before changing backend behavior. CI checks the declared Rust 1.87 floor and stable; its passing checks are the release baseline.
