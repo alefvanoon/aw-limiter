@@ -23,20 +23,24 @@ pub(super) enum DesktopEvent {
     },
 }
 
-pub(super) async fn connect() -> Result<Arc<dyn DesktopBackend>> {
-    let (_, backend) = detect_backend(DetectionOptions::current(BackendKind::Auto)).await?;
+pub(super) async fn connect(requested_backend: BackendKind) -> Result<Arc<dyn DesktopBackend>> {
+    let (_, backend) = detect_backend(DetectionOptions::current(requested_backend)).await?;
     Ok(Arc::from(backend))
 }
 
-async fn reconnect() -> Result<(DesktopEvent, WindowEventStream)> {
-    let backend = connect().await?;
+async fn reconnect(requested_backend: BackendKind) -> Result<(DesktopEvent, WindowEventStream)> {
+    let backend = connect(requested_backend).await?;
     // Subscribe before listing so changes during the snapshot are queued.
     let stream = backend.subscribe().await?;
     let windows = backend.list_windows().await?;
     Ok((DesktopEvent::Reconnected { backend, windows }, stream))
 }
 
-pub(super) async fn supervise(mut stream: WindowEventStream, events: mpsc::Sender<DesktopEvent>) {
+pub(super) async fn supervise(
+    mut stream: WindowEventStream,
+    events: mpsc::Sender<DesktopEvent>,
+    requested_backend: BackendKind,
+) {
     const STABLE_CONNECTION: Duration = Duration::from_secs(60);
 
     let mut backoff = ReconnectBackoff::default();
@@ -61,7 +65,7 @@ pub(super) async fn supervise(mut stream: WindowEventStream, events: mpsc::Sende
 
         loop {
             sleep(backoff.delay()).await;
-            match reconnect().await {
+            match reconnect(requested_backend).await {
                 Ok((session, next_stream)) => {
                     if events.send(session).await.is_err() {
                         return;

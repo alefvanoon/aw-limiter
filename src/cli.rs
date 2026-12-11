@@ -35,7 +35,7 @@ pub struct Cli {
 #[derive(Debug, Subcommand)]
 enum TopCommand {
     /// Run the session daemon in the foreground.
-    Daemon,
+    Daemon(DaemonArgs),
     /// Show the local dashboard URL served by the running daemon.
     Dashboard(JsonArgs),
     /// Inspect and control desktop windows.
@@ -64,6 +64,18 @@ enum TopCommand {
     },
     /// Ask the daemon to shut down gracefully.
     Stop,
+}
+
+#[derive(Clone, Debug, Args)]
+struct DaemonArgs {
+    /// Select a desktop backend explicitly; auto detects the active session.
+    #[arg(
+        long,
+        value_name = "BACKEND",
+        value_parser = ["auto", "i3", "sway", "x11", "kde", "gnome", "hyprland"],
+        default_value = "auto"
+    )]
+    backend: String,
 }
 
 #[derive(Debug, Subcommand)]
@@ -152,7 +164,7 @@ struct JsonArgs {
 
 #[derive(Clone, Debug, Args)]
 struct DetectArgs {
-    /// Override the configured backend for this diagnostic command.
+    /// Force a backend for this diagnostic command instead of automatic detection.
     #[arg(long, value_parser = ["auto", "i3", "sway", "x11", "kde", "gnome", "hyprland"])]
     backend: Option<String>,
     /// Print machine-readable JSON.
@@ -226,9 +238,9 @@ struct DashboardReport {
 
 pub async fn run(cli: Cli) -> Result<()> {
     match cli.command {
-        TopCommand::Daemon => {
+        TopCommand::Daemon(args) => {
             init_logging()?;
-            daemon::run().await
+            daemon::run_with_backend(BackendKind::from_str(&args.backend)?).await
         }
         TopCommand::Dashboard(args) => show_dashboard(args.json).await,
         TopCommand::Status(args) => show_status(args.json).await,
@@ -886,4 +898,20 @@ fn print_window(window: &Window) {
 fn print_json(value: &impl Serialize) -> Result<()> {
     println!("{}", serde_json::to_string_pretty(value)?);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn daemon_backend_defaults_to_automatic_detection() {
+        let cli = Cli::try_parse_from(["aw-limiter", "daemon"])
+            .expect("daemon without an override should parse");
+        let TopCommand::Daemon(args) = cli.command else {
+            panic!("expected daemon command");
+        };
+
+        assert_eq!(args.backend, BackendKind::Auto.as_str());
+    }
 }

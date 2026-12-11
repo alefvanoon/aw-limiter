@@ -19,6 +19,7 @@ use crate::{
     desktop::{
         app_catalog::{DiscoveredApplication, InstalledApplications},
         backend::DesktopBackend,
+        detection::BackendKind,
         model::{Window, WindowEvent},
     },
     enforcement::{
@@ -67,13 +68,17 @@ struct Daemon {
 }
 
 pub async fn run() -> Result<()> {
+    run_with_backend(BackendKind::Auto).await
+}
+
+pub async fn run_with_backend(requested_backend: BackendKind) -> Result<()> {
     let bound = bind_control_socket()?;
     let policy_path = DashboardPolicy::path();
     let policy = DashboardPolicy::load_or_seed(&policy_path, DashboardPolicy::default())?;
     policy.validate_settings()?;
     policy.validate_against_profiles()?;
 
-    let backend = desktop_session::connect().await?;
+    let backend = desktop_session::connect(requested_backend).await?;
     backend.health_check().await?;
     if policy.settings.enforcement.restore_on_shutdown {
         let recovered = backend.recover_orphaned_restrictions().await?;
@@ -129,7 +134,11 @@ pub async fn run() -> Result<()> {
         }
     });
     let (events, mut event_rx) = mpsc::channel(EVENT_QUEUE_CAPACITY);
-    let event_task = tokio::spawn(desktop_session::supervise(event_stream, events));
+    let event_task = tokio::spawn(desktop_session::supervise(
+        event_stream,
+        events,
+        requested_backend,
+    ));
     let (evaluations, mut budget_rx) = mpsc::channel(1);
     let budget_task = tokio::spawn(budget_monitor::monitor(
         daemon.budget_rules.subscribe(),
@@ -404,6 +413,16 @@ impl Daemon {
                 let catalog = self.installed.with_windows(&self.windows);
                 if let Err(error) = self.refresh_catalog(catalog, self.windows.clone()).await {
                     warn!(%error, "could not reconcile app state after a window change");
+                }
+                // Refreshing the catalog also reconciles enforcement, but it
+                // does not update the controller's focus-transition state.
+                // Forward the event afterward so a blur clears a pending
+                // graceful-close request and a later refocus can retry it.
+                if let Err(error) = self.controller.handle_event(event).await {
+                    if self.manual_focus || self.timer.focusing() {
+                        self.focus_error = Some(error.to_string());
+                    }
+                    warn!(%error, "could not update enforcement event state");
                 }
                 self.publish_status();
                 return;
@@ -1012,6 +1031,50 @@ mod tests {
             .await
             .unwrap();
         assert!(!daemon.publish_status().focus_enabled);
+    }
+
+    #[tokio::test]
+    async fn daemon_retries_graceful_close_after_blocked_window_is_refocused() {
+        let directory = tempfile::tempdir().unwrap();
+        let firefox = window("firefox");
+        let backend = Arc::new(MockBackend::new(vec![firefox.clone()]));
+        let mut policy = DashboardPolicy::default();
+        profile(&mut policy, "firefox");
+        policy.focus_apps.insert("firefox".into());
+        let mut daemon = Daemon::new(
+            backend.clone(),
+            policy,
+            directory.path().join("policy.json"),
+            vec![],
+        )
+        .unwrap();
+
+        daemon.set_focus(true).await.unwrap();
+        assert_eq!(backend.close_requests().len(), 1);
+
+        daemon
+            .handle_desktop(DesktopEvent::Window(WindowEvent::FocusChanged(Some(
+                Window {
+                    focused: true,
+                    ..firefox.clone()
+                },
+            ))))
+            .await;
+        daemon
+            .handle_desktop(DesktopEvent::Window(WindowEvent::FocusChanged(None)))
+            .await;
+        assert_eq!(backend.close_requests().len(), 1);
+
+        daemon
+            .handle_desktop(DesktopEvent::Window(WindowEvent::FocusChanged(Some(
+                Window {
+                    focused: true,
+                    ..firefox
+                },
+            ))))
+            .await;
+
+        assert_eq!(backend.close_requests().len(), 2);
     }
 
     #[tokio::test]

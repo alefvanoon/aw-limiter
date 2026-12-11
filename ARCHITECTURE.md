@@ -2,7 +2,7 @@
 
 ## Current implementation boundary
 
-The repository is one Rust package. The daemon owns the blocked application set and enforcement controller; backends own desktop-specific window operations. The common interface allows backend selection at runtime without putting desktop policy in the daemon.
+The repository is one Rust package. The daemon owns the blocked application set and enforcement controller; backends own desktop-specific window operations. The common interface allows backend selection at runtime without putting desktop policy in the daemon. The daemon detects automatically by default; `aw-limiter daemon --backend KIND` can force a supported backend and keeps that choice through reconnection attempts.
 
 ```text
 CLI ── bounded JSON over user Unix socket ── daemon event loop
@@ -20,7 +20,7 @@ Browser ── loopback HTTP app ───────────────�
 daemon event loop ◀── budget evaluations ── budget monitor ── ActivityWatch API
 ```
 
-The repository implements i3/Sway IPC, generic X11 EWMH/ICCCM, Hyprland IPC, a KWin script bridge, and a GNOME Shell extension bridge. All five adapter paths compile and have protocol or unit tests. i3 is the only one runtime-verified end to end here; the manual matrix records the pending Sway, X11, Plasma, GNOME, Hyprland, and Brave session checks. Environment detection must not mistake XWayland's `DISPLAY` for a generic X11 session when Wayland is active.
+The repository implements i3/Sway IPC, generic X11 EWMH/ICCCM, Hyprland IPC, a KWin script bridge, and a GNOME Shell source prototype. The Rust adapters compile and have protocol or unit tests; the GNOME JavaScript has syntax checks. The GNOME prototype is omitted from release archives because no Shell major has been runtime-verified. i3 is the only desktop runtime-verified end to end here; the manual matrix records the pending Sway, X11, Plasma, GNOME, Hyprland, and Brave session checks. Environment detection must not mistake XWayland's `DISPLAY` for a generic X11 session when Wayland is active.
 
 ## Module responsibilities
 
@@ -58,14 +58,14 @@ The adapter follows the compatible IPC framing, tree, event, and command interfa
 
 To hide a window, the backend adds an `aw-limiter` mark that encodes the original workspace and floating state, then moves the window to the compositor scratchpad. It does not move an unmarked window that is already in the user's scratchpad. On restoration it moves only its own marked window back, clears the compositor's scratchpad wrapper while preserving whether the window was originally floating, and removes the mark. If configured to restore on shutdown, startup also restores marked scratchpad windows left behind by a previous daemon process. The mark lets a fresh daemon connection identify those windows; the blocked application set itself is session-local and is not restored.
 
-Focus uses a separate close operation. On i3 and Sway X11/XWayland windows, aw-limiter checks `WM_PROTOCOLS` and sends `WM_DELETE_WINDOW` only when advertised; unsupported clients are left untouched. Native Sway xdg-shell windows receive Sway's `kill` command, which sends the compositor's close request. A close request is tracked once per window until close, Focus policy removal, or backend disconnect; reconciliation drops requests for windows that are no longer present. It has no restore receipt, so unblocking does not reopen an application. An application can ignore a request or present a confirmation, and aw-limiter never signals its process.
+Focus uses a separate close operation. On i3 and Sway X11/XWayland windows, aw-limiter checks `WM_PROTOCOLS` and sends `WM_DELETE_WINDOW` only when advertised; unsupported clients are left untouched. Native Sway xdg-shell windows receive Sway's `kill` command, which sends the compositor's close request. A close request is tracked once per focused period and cleared when focus leaves the window, allowing a later focus attempt to send another close request. Closing the window or removing its Focus rule also clears the request. It has no restore receipt, so unblocking does not reopen an application. An application can ignore a request or present a confirmation, and aw-limiter never signals its process.
 
 ### Researched but unimplemented adapters
 
 - **Generic X11:** the x11rb adapter uses EWMH/ICCCM properties and events and reports minimize capability only when both the window manager and target window advertise support. The [EWMH specification](https://specifications.freedesktop.org/wm/latest/) does not make every operation mandatory. Runtime verification on non-i3 managers remains pending.
 - **Hyprland:** the adapter uses the compositor's request and event sockets. Restrictions move a window to an aw-limiter-owned special workspace and restore only while the window remains there; minimize is explicitly unsupported. See [Hyprland IPC](https://wiki.hypr.land/ipc/).
 - **KDE Plasma:** the Rust daemon exports a versioned session D-Bus bridge; the KWin script initiates registration, event delivery, command polling, and acknowledgments because scripts do not expose arbitrary methods. The implementation uses KWin's [scripting API](https://develop.kde.org/docs/plasma/kwin/api/); runtime verification remains pending.
-- **GNOME:** the GJS extension exposes Mutter window discovery and operations over session D-Bus. It checks per-window minimize and close support and records restore receipts. The version-sensitive [Meta.Window API](https://gnome.pages.gitlab.gnome.org/mutter/meta/class.Window.html) is accessed only through the extension; the metadata deliberately lists no supported Shell major until a real session is tested.
+- **GNOME:** the source prototype uses a GJS extension to expose Mutter window discovery and operations over session D-Bus. The version-sensitive [Meta.Window API](https://gnome.pages.gitlab.gnome.org/mutter/meta/class.Window.html) is accessed only through the extension. Its in-memory restore receipts do not survive an extension reload, and the metadata lists no supported Shell major; the prototype is therefore not packaged as an installable release bridge.
 
 The project researched [awatcher](https://github.com/2e3s/awatcher), ActivityWatch, aw-server-rust, i3, Sway, Hyprland and KWin. awatcher already observes windows on multiple desktops but is coupled to watcher/reporting behavior and does not provide the enforcement operations here. No upstream code was copied; integration choices are based on upstream protocol/API documentation. ActivityWatch metadata uses GET requests; usage uses a read-only POST to the documented [query endpoint](https://docs.activitywatch.net/en/latest/api/rest.html). The query intersects window events with `not-afk` intervals before aggregating by app.
 

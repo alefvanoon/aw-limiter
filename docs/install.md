@@ -30,8 +30,9 @@ install -Dm644 integrations/systemd/aw-limiter.service "$unit_dir/aw-limiter.ser
 The archive targets x86_64 GNU/Linux. Verify its checksum using the adjacent
 `SHA256SUMS` release asset before extracting. The service is installed but not
 enabled; follow the session environment steps below if you want to run it with
-systemd. Desktop bridge sources and the Brave extension are included under
-`extensions/`.
+systemd. The KWin bridge and Brave extension are included under `extensions/`.
+The GNOME Shell prototype is source-only and is omitted from release archives
+until a specific Shell major has been runtime-tested and listed in its metadata.
 
 The script installs but does not enable or start the systemd unit. This avoids
 starting the daemon before the user service manager has the active desktop's
@@ -69,15 +70,14 @@ selects KWin only after the script registers its session D-Bus bridge. To
 remove it, disable the script in System Settings and run
 `kpackagetool6 --type KWin/Script -r org.awlimiter.kwin`.
 
-## GNOME Shell bridge
+## GNOME Shell prototype
 
-The GJS extension source is under `extensions/gnome`. Its metadata intentionally
-declares no GNOME Shell versions because the extension has not yet been tested
-in a GNOME session. Do not treat it as a supported installable GNOME release
-until a Shell major has been exercised and added to `shell-version`. In GNOME
-Wayland, window access requires this bridge; there is no generic Wayland
-fallback. GNOME on X11 can use the generic EWMH X11 adapter when the extension
-is unavailable.
+The GJS extension source is under `extensions/gnome` in the repository. It is
+not an installable release bridge: `shell-version` is intentionally empty until
+the extension has been runtime-tested on an exact GNOME Shell major. The
+prototype is omitted from release archives. In GNOME Wayland, window access
+requires a verified Shell bridge; there is no generic Wayland fallback. GNOME
+on X11 can use the generic EWMH X11 adapter when the extension is unavailable.
 
 ## Brave native messaging
 

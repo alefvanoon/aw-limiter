@@ -5,8 +5,9 @@ use aw_limiter::desktop::model::WindowEvent;
 use aw_limiter::desktop::{
     backend::DesktopBackend, backends::i3_sway::I3SwayBackend, detection::BackendKind,
 };
+use aw_limiter::enforcement::matcher::ApplicationMatcher;
 use serde_json::json;
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{UnixListener, UnixStream},
@@ -117,6 +118,55 @@ fn tree_parser_finds_tiled_and_floating_windows() {
     assert_eq!(windows[1].class.as_deref(), Some("Mail"));
     assert_eq!(windows[1].instance.as_deref(), Some("mail"));
     assert_eq!(windows[1].floating, Some(true));
+}
+
+#[test]
+fn tree_parser_keeps_unidentified_leaf_windows_without_matching_their_titles() {
+    let tree = json!({
+        "type": "root", "nodes": [{
+            "type": "workspace", "name": "1:main", "nodes": [{
+                "id": 20, "type": "con", "name": "structural container",
+                "nodes": [{
+                    "id": 21, "type": "con", "name": "Private document title",
+                    "window": 901, "nodes": [], "floating_nodes": []
+                }, {
+                    "id": 23, "type": "con", "name": "Private Wayland title",
+                    "window": null, "shell": "xdg_shell", "nodes": [], "floating_nodes": []
+                }], "floating_nodes": []
+            }, {
+                "id": 22, "type": "con", "name": "empty structural node",
+                "nodes": [], "floating_nodes": []
+            }], "floating_nodes": []
+        }]
+    });
+
+    let windows = parse_tree(&tree, "session-unknown", "i3").expect("tree should parse");
+
+    let matcher = ApplicationMatcher::new(BTreeMap::from([(
+        "private-document-title".to_owned(),
+        vec![
+            "Private document title".to_owned(),
+            "Private Wayland title".to_owned(),
+        ],
+    )]));
+
+    assert_eq!(windows.len(), 2, "structural containers must not be listed");
+    for (window, (id, title)) in windows.iter().zip([
+        ("i3:session-unknown:21", "Private document title"),
+        ("i3:session-unknown:23", "Private Wayland title"),
+    ]) {
+        assert_eq!(window.id.as_str(), id);
+        assert_eq!(window.title.as_deref(), Some(title));
+        assert_eq!(window.app_id, None);
+        assert_eq!(window.class, None);
+        assert_eq!(window.instance, None);
+        assert_eq!(window.desktop_app_id, None);
+        assert_eq!(window.pid, None);
+        assert!(
+            !matcher.matches("private-document-title", window),
+            "a window title must never identify the application"
+        );
+    }
 }
 
 #[test]

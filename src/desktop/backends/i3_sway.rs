@@ -666,7 +666,7 @@ fn collect_tree_windows(
         inherited_scratchpad || scratchpad_member(node) || workspace == Some("__i3_scratch");
     let floating = inherited_floating || node_type == "floating_con";
 
-    if matches!(node_type, "con" | "floating_con") {
+    if matches!(node_type, "con" | "floating_con") && is_window_leaf(node) {
         if let Some(window) = parse_node(
             node,
             session_id,
@@ -733,9 +733,6 @@ fn parse_node(
         })
         .map(str::to_owned);
     let managed_hidden = backend_tag.is_some() && workspace == Some("__i3_scratch");
-    if app_id.is_none() && class.is_none() && instance.is_none() && pid.is_none() {
-        return Ok(None);
-    }
     Ok(Some(Window {
         id: WindowId::new(format!("{backend_name}:{session_id}:{container_id}")),
         app_id,
@@ -755,6 +752,46 @@ fn parse_node(
         managed_hidden,
         backend_tag,
     }))
+}
+
+fn is_window_leaf(node: &Value) -> bool {
+    let has_children = ["nodes", "floating_nodes"].into_iter().any(|key| {
+        node.get(key)
+            .and_then(Value::as_array)
+            .is_some_and(|children| !children.is_empty())
+    });
+    if has_children {
+        return false;
+    }
+
+    let has_identity = node
+        .get("app_id")
+        .and_then(Value::as_str)
+        .is_some_and(|value| !value.trim().is_empty())
+        || node
+            .get("window_properties")
+            .and_then(|value| value.get("class"))
+            .and_then(Value::as_str)
+            .is_some_and(|value| !value.trim().is_empty())
+        || node
+            .get("window_properties")
+            .and_then(|value| value.get("instance"))
+            .and_then(Value::as_str)
+            .is_some_and(|value| !value.trim().is_empty())
+        || node
+            .get("pid")
+            .and_then(Value::as_u64)
+            .is_some_and(|pid| pid != 0);
+    let has_window_handle = node
+        .get("window")
+        .and_then(Value::as_u64)
+        .is_some_and(|window| window != 0)
+        || node
+            .get("shell")
+            .and_then(Value::as_str)
+            .is_some_and(|shell| !shell.trim().is_empty());
+
+    has_identity || has_window_handle
 }
 
 fn scratchpad_member(node: &Value) -> bool {

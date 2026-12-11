@@ -51,7 +51,7 @@ aw-limiter has no account system or telemetry service. It reads usage data from 
 
 ## Background
 
-ActivityWatch provides historical active-time data. aw-limiter separately applies restrictions at the desktop or browser level. The repository includes adapters for i3/Sway IPC, generic X11 EWMH/ICCCM, Hyprland IPC, KDE Plasma through a KWin script, and GNOME through a Shell extension. The KDE, GNOME, Hyprland, Sway, generic X11, and live Brave paths compile and have automated protocol tests, but still need runtime verification in their named sessions. Only i3 has been exercised end to end in a real desktop session.
+ActivityWatch provides historical active-time data. aw-limiter separately applies restrictions at the desktop or browser level. The repository includes adapters for i3/Sway IPC, generic X11 EWMH/ICCCM, Hyprland IPC, KDE Plasma through a KWin script, and a GNOME Shell source prototype. The KDE, GNOME, Hyprland, Sway, generic X11, and Brave paths compile and have automated protocol tests, but still need runtime verification in their named sessions. The GNOME prototype has no supported Shell major and is omitted from release archives. Only i3 has been exercised end to end in a real desktop session.
 
 The timer, application selection, daily limits, and website selection live in aw-limiter's own web app; they are not configured in the ActivityWatch dashboard. ActivityWatch is accessed through its read-only HTTP API, which defaults to `http://localhost:5600/`.
 
@@ -61,7 +61,7 @@ The timer, application selection, daily limits, and website selection live in aw
 
 - Linux and Rust 1.87 or newer, with Cargo.
 - Node.js 22.13 or newer to run dashboard, Brave, and KWin bridge tests.
-- i3/Sway, Hyprland, generic EWMH X11, or KDE Plasma with the KWin bridge for window discovery and enforcement. GNOME bridge code is included, but GNOME Wayland remains unsupported until a Shell version is runtime-verified and listed in its extension metadata.
+- i3/Sway, Hyprland, generic EWMH X11, or KDE Plasma with the KWin bridge for window discovery and enforcement. The GNOME Shell bridge is a source prototype and is not included in release archives; GNOME Wayland remains unsupported until a Shell major is runtime-verified and listed in its extension metadata.
 - ActivityWatch for application daily limits and site usage limits.
 - Brave for website enforcement.
 - ActivityWatch's browser extension and the aw-limiter extension for website time limits and blocking.
@@ -114,10 +114,10 @@ An optional user service unit is available at [`integrations/systemd/aw-limiter.
 ### Desktop bridges
 
 KDE Plasma uses a KWin script; install and enable it using the steps in
-[`docs/install.md`](docs/install.md). GNOME uses a Shell extension, but its
-metadata intentionally lists no supported Shell major until a real GNOME
-session has been tested. Other sessions use their native IPC or generic X11
-backend where available.
+[`docs/install.md`](docs/install.md). The GNOME Shell integration is a source
+prototype, is omitted from release archives, and lists no supported Shell major
+until a real GNOME session has been tested. Other sessions use their native IPC
+or generic X11 backend where available.
 
 The native host manifest is placed under `~/.config/BraveSoftware/Brave-Browser/NativeMessagingHosts/`. Website blocking works without ActivityWatch history; daily website limits require a local Brave web bucket and a matching AFK bucket. Generic Chrome buckets are not used for Brave limits, so aw-limiter will not charge Chrome browsing to Brave.
 
@@ -130,6 +130,18 @@ Start the daemon in one terminal:
 ```bash
 aw-limiter daemon
 ```
+
+Automatic detection is the default. To force a backend for a session, pass
+`--backend` with `auto`, `i3`, `sway`, `x11`, `kde`, `gnome`, or `hyprland`:
+
+```bash
+aw-limiter daemon --backend i3
+```
+
+The selected backend is reused after compositor disconnects. An explicit
+selection reports a connection error if that backend is unavailable. Use
+`aw-limiter desktop detect --backend i3` to probe a backend without starting the
+daemon.
 
 Use the CLI from another terminal:
 
@@ -148,7 +160,7 @@ aw-limiter doctor --json
 aw-limiter stop
 ```
 
-For temporary command-line restriction, use `aw-limiter desktop block APP` and `aw-limiter desktop unblock APP`. The daemon also supports `aw-limiter desktop blocked`. `desktop detect --backend i3` overrides automatic detection for that diagnostic command; the daemon detects the active desktop automatically.
+For temporary command-line restriction, use `aw-limiter desktop block APP` and `aw-limiter desktop unblock APP`. The daemon also supports `aw-limiter desktop blocked`.
 
 ActivityWatch access can be checked and queried from the CLI:
 
@@ -198,7 +210,7 @@ An environment is marked runtime-tested only after being exercised in that deskt
 | Sway / Wayland | Implemented using i3-compatible IPC | Runtime verification pending |
 | Generic X11 (XFCE, Cinnamon, MATE, Openbox) | Implemented with EWMH discovery/events and ICCCM minimize/restore where supported | Compiled and unit-tested; live window-manager test pending |
 | KDE Plasma 6 (Wayland/X11) | KWin script and session D-Bus bridge implemented; compiled and protocol-tested | Runtime verification pending; install the KWin script described in [`docs/install.md`](docs/install.md) |
-| GNOME (Wayland/X11) | Shell extension and session D-Bus adapter implemented; compiled and protocol-tested | Runtime verification pending; extension metadata lists no supported Shell major until tested |
+| GNOME (Wayland/X11) | Source prototype and session D-Bus adapter; Rust protocol tests and JavaScript syntax check | Runtime verification pending; no installable extension or supported Shell major is shipped |
 | Hyprland | Native command/event socket adapter implemented; compiled and protocol-tested | Runtime verification pending |
 | Brave website enforcement | MV3 extension and native host implemented | Live Brave blocking not verified |
 

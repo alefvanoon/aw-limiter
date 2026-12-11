@@ -11,6 +11,7 @@ All notable changes to aw-limiter are documented here. This project follows [Kee
 - Hyprland socket IPC, KWin script/session-D-Bus, and GNOME Shell/session-D-Bus adapters with bounded events, session-scoped identifiers, and reversible window operations. Runtime verification remains pending for these desktops.
 - CI gates for the declared Rust floor, stable Clippy/format checks, dashboard and Brave tests, plus per-user install and removal scripts.
 - Brave native-messaging and extension lifecycle regression coverage.
+- `aw-limiter daemon --backend KIND` for forcing a supported backend during diagnosis; automatic detection remains the default.
 
 ### Fixed
 
@@ -18,7 +19,12 @@ All notable changes to aw-limiter are documented here. This project follows [Kee
 - Persisted timer totals reject malformed dates and negative durations; timer state no longer falls back to a relative path.
 - Repeated short compositor disconnects increase retry delay instead of retrying at a permanent one-second interval.
 - Native-host framing rejects truncated headers and empty messages; Brave rule cleanup preserves rules outside aw-limiter's reserved ID range.
+- Paused Focus Mode countdowns now report elapsed time correctly after persistence and resume.
+- Focus close requests can be retried after the user leaves and refocuses a restricted application.
+- Failed Brave rule replacements clear aw-limiter-owned stale session rules and report cleanup failures.
+- i3/Sway tree parsing retains real window leaves with missing app identifiers while continuing to exclude structural containers and title-based matching.
 
 ### Changed
 
+- Release archives omit the GNOME Shell prototype until a specific Shell major has been runtime-tested.
 - Minimum supported Rust version is 1.87 to support the selected zbus 5 release used by desktop bridges.

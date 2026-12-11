@@ -5,7 +5,7 @@ import vm from 'node:vm';
 
 const source = await readFile(new URL('./service-worker.js', import.meta.url), 'utf8');
 
-async function loadWorker({connectError = false, updateError = false, initialRules = []} = {}) {
+async function loadWorker({connectError = false, updateError = false, rejectAddRules = false, initialRules = []} = {}) {
   const calls = {alarms: [], updates: [], messages: [], listeners: {}};
   let sessionRules = structuredClone(initialRules);
   const port = {
@@ -23,7 +23,7 @@ async function loadWorker({connectError = false, updateError = false, initialRul
     declarativeNetRequest: {
       getSessionRules: async () => structuredClone(sessionRules),
       updateSessionRules: async (update) => {
-        if (updateError) throw new Error('test rule error');
+        if (updateError || (rejectAddRules && update.addRules.length > 0)) throw new Error('test rule error');
         calls.updates.push(update);
         const removed = new Set(update.removeRuleIds);
         sessionRules = sessionRules.filter((rule) => !removed.has(rule.id));
@@ -43,7 +43,7 @@ async function loadWorker({connectError = false, updateError = false, initialRul
   const context = vm.createContext({chrome, console: {error() {}, warn() {}}});
   vm.runInContext(source, context);
   await new Promise((resolve) => setTimeout(resolve, 0));
-  return {calls, port};
+  return {calls, port, sessionRules: () => structuredClone(sessionRules)};
 }
 
 test('acknowledges rules after Brave applies them', async () => {
@@ -61,12 +61,34 @@ test('acknowledges rules after Brave applies them', async () => {
 });
 
 test('reports DNR failures to the daemon', async () => {
-  const {calls} = await loadWorker({updateError: true});
+  const {calls} = await loadWorker({
+    updateError: true,
+    initialRules: [{id: 10000, action: {type: 'redirect'}}],
+  });
   calls.listeners.message({version: 1, revision: 4, rules: [{host: 'example.org'}]});
   await new Promise((resolve) => setTimeout(resolve, 0));
 
   assert.equal(calls.messages.at(-1).revision, 4);
   assert.match(calls.messages.at(-1).error, /test rule error/);
+  assert.match(calls.messages.at(-1).error, /failed to clear stale rules/);
+});
+
+test('clears stale aw-limiter rules when a replacement is rejected', async () => {
+  const {calls, sessionRules} = await loadWorker({
+    rejectAddRules: true,
+    initialRules: [
+      {id: 42, action: {type: 'block'}},
+      {id: 10000, action: {type: 'redirect'}},
+    ],
+  });
+  calls.listeners.message({version: 1, revision: 5, rules: [{host: 'new.example.org'}]});
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  assert.equal(calls.updates.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.updates[0].removeRuleIds)), [10000]);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.updates[0].addRules)), []);
+  assert.deepEqual(sessionRules(), [{id: 42, action: {type: 'block'}}]);
+  assert.match(calls.messages.at(-1).error, /cleared stale rules/);
 });
 
 test('block and unblock changes only aw-limiter session rules', async () => {
@@ -91,12 +113,18 @@ test('block and unblock changes only aw-limiter session rules', async () => {
   assert.equal(calls.messages.at(-1).revision, 2);
 });
 
-test('rejects malformed rules without replacing the active rule set', async () => {
-  const {calls} = await loadWorker({initialRules: [{id: 10000, action: {type: 'redirect'}}]});
+test('rejects malformed rules and clears prior restrictions', async () => {
+  const {calls, sessionRules} = await loadWorker({initialRules: [
+    {id: 42, action: {type: 'block'}},
+    {id: 10000, action: {type: 'redirect'}},
+  ]});
   calls.listeners.message({version: 1, revision: 5, rules: [{host: 'not a hostname'}]});
   await new Promise((resolve) => setTimeout(resolve, 0));
 
-  assert.equal(calls.updates.length, 0);
+  assert.equal(calls.updates.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.updates[0].removeRuleIds)), [10000]);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.updates[0].addRules)), []);
+  assert.deepEqual(sessionRules(), [{id: 42, action: {type: 'block'}}]);
   assert.equal(calls.messages.at(-1).revision, 5);
   assert.match(calls.messages.at(-1).error, /Invalid browser rules/);
 });

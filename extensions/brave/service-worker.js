@@ -16,6 +16,10 @@ async function replaceRules(addRules) {
   });
 }
 
+function errorText(error) {
+  return String(error?.message ?? error).slice(0, 100);
+}
+
 function rulesFor(snapshot) {
   if (!snapshot || snapshot.version !== 1 || !Array.isArray(snapshot.rules) || snapshot.rules.length > 5000) return [];
   return snapshot.rules.flatMap((rule, index) => {
@@ -50,7 +54,16 @@ function applyRules(connection, snapshot) {
       }
       await replaceRules(rules);
     } catch (failure) {
-      error = String(failure.message ?? failure).slice(0, 300);
+      const applyError = errorText(failure);
+      try {
+        // updateSessionRules is atomic: a failed replacement leaves the old
+        // aw-limiter rules active. Clear them so an unblock or changed policy
+        // cannot leave stale restrictions in place indefinitely.
+        await replaceRules([]);
+        error = `Failed to apply website rules (${applyError}); cleared stale rules.`;
+      } catch (cleanupFailure) {
+        error = `Failed to apply website rules (${applyError}); failed to clear stale rules (${errorText(cleanupFailure)}).`;
+      }
     }
     if (connection === port) connection.postMessage({ version: 1, revision: snapshot.revision, error });
   });

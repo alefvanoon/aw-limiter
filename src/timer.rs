@@ -653,7 +653,14 @@ impl Timer {
                 .focus_mode
                 .timer_elapsed_ms
                 .saturating_add(now.saturating_sub(started_ms).max(0)),
-            Interval::Paused { remaining_ms } => remaining_ms,
+            Interval::Paused { remaining_ms } => match self.focus_mode.mode {
+                FocusModeKind::Countdown => self
+                    .focus_mode
+                    .session_ms
+                    .saturating_sub(remaining_ms)
+                    .max(0),
+                FocusModeKind::Timer => remaining_ms,
+            },
             Interval::Completed => self.focus_mode.timer_elapsed_ms,
         }
     }
@@ -956,6 +963,46 @@ mod tests {
         assert_eq!(view.mode, FocusModeKind::Countdown);
         assert_eq!(view.remaining_ms, 60 * MINUTE_MS - 12_000);
         assert_eq!(view.elapsed_ms, 12_000);
+    }
+
+    #[test]
+    fn paused_focus_mode_countdown_reports_elapsed_and_remaining_time() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("timer.json");
+        let start = Local::now().timestamp_millis();
+        let session_ms = 60 * MINUTE_MS;
+        let mut timer = Timer::default();
+
+        timer
+            .apply(
+                TimerCommand::SelectFocusMode {
+                    mode: FocusModeKind::Countdown,
+                },
+                start,
+            )
+            .unwrap();
+        timer.apply(TimerCommand::StartFocusMode, start).unwrap();
+        timer
+            .apply(TimerCommand::PauseFocusMode, start + 10_000)
+            .unwrap();
+
+        let paused = timer.view(start + 10_000).focus_mode;
+        assert_eq!(paused.phase, TimerPhase::Paused);
+        assert_eq!(paused.elapsed_ms, 10_000);
+        assert_eq!(paused.remaining_ms, session_ms - 10_000);
+
+        timer.save(&path).unwrap();
+        let mut timer = Timer::load(&path).unwrap();
+        let restored = timer.view(start + 120_000).focus_mode;
+        assert_eq!(restored.elapsed_ms, 10_000);
+        assert_eq!(restored.remaining_ms, session_ms - 10_000);
+
+        timer
+            .apply(TimerCommand::ResumeFocusMode, start + 120_000)
+            .unwrap();
+        let resumed = timer.view(start + 125_000).focus_mode;
+        assert_eq!(resumed.elapsed_ms, 15_000);
+        assert_eq!(resumed.remaining_ms, session_ms - 15_000);
     }
 
     #[test]

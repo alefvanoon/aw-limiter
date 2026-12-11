@@ -17,7 +17,7 @@ git tag vX.Y.Z
 git push origin vX.Y.Z
 ```
 
-CI reruns the Rust floor/stable checks and web/bridge checks before creating the GitHub release. The workflow builds a Linux x86_64 GNU archive containing both binaries, desktop bridges, the Brave extension, project and installation documentation, and the user service unit. It publishes the archive with generated release notes and a SHA-256 checksum.
+CI reruns the Rust floor/stable checks and web/bridge checks before creating the GitHub release. The workflow builds a Linux x86_64 GNU archive containing both binaries, the KWin bridge, the Brave extension, project and installation documentation, and the user service unit. The GNOME Shell prototype remains in the source repository and is omitted until a Shell major has been runtime-tested and listed in its metadata. CI publishes the archive with generated release notes and a SHA-256 checksum.
 
 The archive is not a universal Linux binary: it targets `x86_64-unknown-linux-gnu`. Users on other architectures can build from source with the committed lockfile. Runtime support must follow the compatibility matrix; successful CI does not establish that a desktop backend works in a live session.
 

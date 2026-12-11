@@ -117,11 +117,7 @@ pub fn candidates_for_environment(environment: &HashMap<String, String>) -> Vec<
 pub async fn detect_backend(
     options: DetectionOptions,
 ) -> Result<(BackendKind, Box<dyn DesktopBackend>)> {
-    let candidates = if options.requested == BackendKind::Auto {
-        candidates_for_environment(&options.environment)
-    } else {
-        vec![options.requested]
-    };
+    let candidates = detection_candidates(&options);
     if candidates.is_empty() {
         return Err(Error::UnsupportedDesktop(
             "no supported desktop IPC or display connection was detected".into(),
@@ -135,6 +131,14 @@ pub async fn detect_backend(
         }
     }
     Err(Error::BackendUnavailable(failures.join("; ")))
+}
+
+fn detection_candidates(options: &DetectionOptions) -> Vec<BackendKind> {
+    if options.requested == BackendKind::Auto {
+        candidates_for_environment(&options.environment)
+    } else {
+        vec![options.requested]
+    }
 }
 
 async fn connect_candidate(
@@ -208,4 +212,46 @@ fn present(environment: &HashMap<String, String>, key: &str) -> bool {
     environment
         .get(key)
         .is_some_and(|value| !value.trim().is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicit_backend_ignores_other_session_hints() {
+        let options = DetectionOptions {
+            requested: BackendKind::Kde,
+            environment: HashMap::from([
+                ("XDG_SESSION_TYPE".into(), "wayland".into()),
+                ("WAYLAND_DISPLAY".into(), "wayland-0".into()),
+                ("DISPLAY".into(), ":0".into()),
+                ("SWAYSOCK".into(), "/run/user/1000/sway.sock".into()),
+                (
+                    "HYPRLAND_INSTANCE_SIGNATURE".into(),
+                    "hyprland-session".into(),
+                ),
+            ]),
+        };
+
+        assert_eq!(detection_candidates(&options), [BackendKind::Kde]);
+    }
+
+    #[test]
+    fn automatic_backend_candidates_keep_environment_priority() {
+        let environment = HashMap::from([
+            ("XDG_SESSION_TYPE".into(), "x11".into()),
+            ("DISPLAY".into(), ":0".into()),
+            ("I3SOCK".into(), "/run/user/1000/i3/ipc".into()),
+        ]);
+        let options = DetectionOptions {
+            requested: BackendKind::Auto,
+            environment: environment.clone(),
+        };
+
+        assert_eq!(
+            detection_candidates(&options),
+            [BackendKind::I3, BackendKind::X11]
+        );
+    }
 }
