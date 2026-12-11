@@ -1,0 +1,38 @@
+#!/bin/sh
+set -eu
+
+if [ "$#" -ne 0 ]; then
+    printf 'Usage: scripts/uninstall.sh\n' >&2
+    exit 2
+fi
+
+: "${HOME:?HOME must be set to uninstall aw-limiter}"
+home_dir=$HOME
+config_home=${XDG_CONFIG_HOME:-"$home_dir/.config"}
+case "$config_home" in
+    /*) ;;
+    *) config_home="$home_dir/.config" ;;
+esac
+
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl --user disable --now aw-limiter.service >/dev/null 2>&1 || true
+fi
+
+rm -f -- "$config_home/systemd/user/aw-limiter.service"
+rm -f -- "$home_dir/.local/bin/aw-limiter" "$home_dir/.local/bin/aw-limiter-native-host"
+
+for browser_dir in Brave-Browser Brave-Browser-Beta Brave-Browser-Nightly Brave-Browser-Dev Brave-Origin; do
+    host_dir="$config_home/BraveSoftware/$browser_dir/NativeMessagingHosts"
+    manifest="$host_dir/org.aw_limiter.json"
+    if [ -f "$manifest" ] && grep -Eq '"name"[[:space:]]*:[[:space:]]*"org\.aw_limiter"' "$manifest"; then
+        rm -f -- "$manifest"
+        rmdir "$host_dir" 2>/dev/null || true
+    fi
+done
+
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl --user daemon-reload >/dev/null 2>&1 || true
+fi
+
+printf 'Removed aw-limiter binaries, user service unit, and registered native-host manifests.\n'
+printf 'User configuration and state were preserved; remove the unpacked Brave extension separately.\n'

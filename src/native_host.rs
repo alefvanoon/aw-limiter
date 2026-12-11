@@ -118,12 +118,26 @@ pub async fn run_from_args() -> Result<()> {
 
 async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> io::Result<Option<Vec<u8>>> {
     let mut length = [0; 4];
-    match reader.read_exact(&mut length).await {
-        Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
-        Err(error) => return Err(error),
+    if reader.read(&mut length[..1]).await? == 0 {
+        return Ok(None);
     }
+    reader.read_exact(&mut length[1..]).await.map_err(|error| {
+        if error.kind() == io::ErrorKind::UnexpectedEof {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "truncated native message header",
+            )
+        } else {
+            error
+        }
+    })?;
     let length = u32::from_le_bytes(length) as usize;
+    if length == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "native message must not be empty",
+        ));
+    }
     if length > MAX_FRAME {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -175,5 +189,40 @@ mod tests {
             read_frame(&mut reader).await.unwrap(),
             Some(b"{}!".to_vec())
         );
+    }
+
+    #[tokio::test]
+    async fn clean_eof_before_a_header_is_normal() {
+        let (writer, mut reader) = tokio::io::duplex(16);
+        drop(writer);
+        assert_eq!(read_frame(&mut reader).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn partial_native_frame_headers_are_rejected() {
+        let (mut writer, mut reader) = tokio::io::duplex(16);
+        writer.write_all(&[3, 0]).await.unwrap();
+        drop(writer);
+        let error = read_frame(&mut reader).await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[tokio::test]
+    async fn empty_native_frames_are_rejected() {
+        let (mut writer, mut reader) = tokio::io::duplex(16);
+        writer.write_all(&[0; 4]).await.unwrap();
+        let error = read_frame(&mut reader).await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[tokio::test]
+    async fn oversized_native_frames_are_rejected_before_allocation() {
+        let (mut writer, mut reader) = tokio::io::duplex(16);
+        writer
+            .write_all(&((MAX_FRAME as u32) + 1).to_le_bytes())
+            .await
+            .unwrap();
+        let error = read_frame(&mut reader).await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     }
 }

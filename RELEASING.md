@@ -1,0 +1,33 @@
+# Releasing aw-limiter
+
+## Before tagging
+
+1. Review the open issues and the [manual desktop test matrix](docs/manual-test-matrix.md). Keep every untested desktop and browser path marked as pending.
+2. Update the package version in `Cargo.toml` and `Cargo.lock`.
+3. Move the completed `CHANGELOG.md` entries from `[Unreleased]` to a dated `X.Y.Z` section.
+4. Run the checks in [CONTRIBUTING.md](CONTRIBUTING.md), including the install smoke test and browser tests.
+5. Commit the release preparation and confirm the CI workflow is green on the commit.
+
+## Publish a release
+
+Push a version tag matching the package version:
+
+```sh
+git tag vX.Y.Z
+git push origin vX.Y.Z
+```
+
+CI reruns the Rust floor/stable checks and web/bridge checks before creating the GitHub release. The workflow builds a Linux x86_64 GNU archive containing both binaries, desktop bridges, the Brave extension, project and installation documentation, and the user service unit. It publishes the archive with generated release notes and a SHA-256 checksum.
+
+The archive is not a universal Linux binary: it targets `x86_64-unknown-linux-gnu`. Users on other architectures can build from source with the committed lockfile. Runtime support must follow the compatibility matrix; successful CI does not establish that a desktop backend works in a live session.
+
+## Verify the published asset
+
+Download the archive and `SHA256SUMS` from the release page, then verify it before extracting:
+
+```sh
+sha256sum --check SHA256SUMS
+tar -xzf aw-limiter-vX.Y.Z-x86_64-unknown-linux-gnu.tar.gz
+```
+
+Follow the included README and [`docs/install.md`](docs/install.md) for user installation and desktop bridge setup.

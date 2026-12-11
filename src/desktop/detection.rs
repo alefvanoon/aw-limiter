@@ -3,7 +3,13 @@ use std::{collections::HashMap, env, path::PathBuf, str::FromStr};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    desktop::{backend::DesktopBackend, backends::i3_sway::I3SwayBackend},
+    desktop::{
+        backend::DesktopBackend,
+        backends::{
+            gnome::GnomeBackend, hyprland::HyprlandBackend, i3_sway::I3SwayBackend,
+            kde::KdeBackend, x11::X11Backend,
+        },
+    },
     error::{Error, Result},
 };
 
@@ -99,8 +105,9 @@ pub fn candidates_for_environment(environment: &HashMap<String, String>) -> Vec<
     {
         candidates.push(BackendKind::Gnome);
     }
-    let has_wayland = session_type == "wayland" || present(environment, "WAYLAND_DISPLAY");
-    if !has_wayland && (session_type == "x11" || present(environment, "DISPLAY")) {
+    let has_wayland = session_type == "wayland"
+        || (session_type != "x11" && present(environment, "WAYLAND_DISPLAY"));
+    if session_type == "x11" || (!has_wayland && present(environment, "DISPLAY")) {
         candidates.push(BackendKind::X11);
     }
     candidates.dedup();
@@ -158,11 +165,38 @@ async fn connect_candidate(
             let kind = backend.kind();
             Ok((kind, Box::new(backend)))
         }
+        BackendKind::X11 => {
+            let display = environment
+                .get("DISPLAY")
+                .filter(|value| !value.trim().is_empty())
+                .cloned()
+                .ok_or_else(|| Error::BackendUnavailable("DISPLAY is unset".into()))?;
+            let backend = X11Backend::connect(Some(display)).await?;
+            Ok((BackendKind::X11, Box::new(backend)))
+        }
+        BackendKind::Hyprland => {
+            let runtime_dir = environment
+                .get("XDG_RUNTIME_DIR")
+                .filter(|value| !value.trim().is_empty())
+                .ok_or_else(|| Error::BackendUnavailable("XDG_RUNTIME_DIR is unset".into()))?;
+            let signature = environment
+                .get("HYPRLAND_INSTANCE_SIGNATURE")
+                .filter(|value| !value.trim().is_empty())
+                .ok_or_else(|| {
+                    Error::BackendUnavailable("HYPRLAND_INSTANCE_SIGNATURE is unset".into())
+                })?;
+            let backend = HyprlandBackend::connect_at(runtime_dir, signature).await?;
+            Ok((BackendKind::Hyprland, Box::new(backend)))
+        }
+        BackendKind::Kde => {
+            let backend = KdeBackend::connect().await?;
+            Ok((BackendKind::Kde, Box::new(backend)))
+        }
+        BackendKind::Gnome => {
+            let backend = GnomeBackend::connect().await?;
+            Ok((BackendKind::Gnome, Box::new(backend)))
+        }
         BackendKind::Auto => Err(Error::Config("auto is not a connectable backend".into())),
-        _ => Err(Error::BackendUnavailable(format!(
-            "{} backend is not initialized yet",
-            candidate.as_str()
-        ))),
     }
 }
 

@@ -1,6 +1,7 @@
 # aw-limiter
 
 [![standard-readme compliant](https://img.shields.io/badge/readme%20style-standard-brightgreen.svg?style=flat-square)](https://github.com/RichardLitt/standard-readme)
+[![CI](https://github.com/alefvanoon/aw-limiter/actions/workflows/ci.yml/badge.svg)](https://github.com/alefvanoon/aw-limiter/actions/workflows/ci.yml)
 
 Cross-desktop application window limiter for Linux
 
@@ -11,11 +12,13 @@ The daemon owns the focus session and restrictions. The CLI and dashboard commun
 ## Table of Contents
 
 - [Security](#security)
+- [Privacy](#privacy)
 - [Background](#background)
 - [Install](#install)
   - [Dependencies](#dependencies)
   - [Build](#build)
   - [Brave website extension](#brave-website-extension)
+  - [Desktop bridges](#desktop-bridges)
 - [Usage](#usage)
   - [CLI](#cli)
   - [Dashboard](#dashboard)
@@ -24,8 +27,10 @@ The daemon owns the focus session and restrictions. The CLI and dashboard commun
 - [Configuration](#configuration)
 - [Troubleshooting](#troubleshooting)
 - [Development](#development)
+- [Releases](#releases)
 - [Thanks](#thanks)
 - [Contributing](#contributing)
+- [Changelog](#changelog)
 - [License](#license)
 
 ## Security
@@ -34,11 +39,19 @@ aw-limiter is a voluntary productivity tool, not a security sandbox. It does not
 
 The daemon requires no root privileges. Its control socket is scoped to the current user, stored under `$XDG_RUNTIME_DIR/aw-limiter/control.sock`, and created with owner-only permissions. If `XDG_RUNTIME_DIR` is unavailable, aw-limiter uses a UID-scoped directory under `/tmp`. The dashboard binds to loopback on an ephemeral port and requires a same-origin session cookie for changes.
 
+ActivityWatch API keys are sent to loopback endpoints over HTTP or to remote endpoints only over HTTPS. The client rejects remote HTTP endpoints and does not follow redirects.
+
 The Brave extension receives hostnames and restriction reasons over Chromium Native Messaging; it does not send page URLs or titles to the daemon. To redirect arbitrary configured domains, the extension requests access to all sites. Focus and daily-limit rules only affect top-level navigations in Brave profiles where the extension is enabled.
+
+See [SECURITY.md](SECURITY.md) for private vulnerability reporting and [`docs/privacy.md`](docs/privacy.md) for the data flow.
+
+## Privacy
+
+aw-limiter has no account system or telemetry service. It reads usage data from the configured ActivityWatch server and stores settings and timer totals locally. The Brave bridge sends hostnames and restriction reasons, without page paths or titles. Read the [privacy notes](docs/privacy.md) before enabling broad site access for the extension.
 
 ## Background
 
-ActivityWatch provides historical active-time data. aw-limiter separately applies restrictions at the desktop or browser level. This repository currently implements the i3/Sway window-management path and a Brave-first browser extension. It does not yet provide generic X11, KDE, GNOME, or Hyprland enforcement adapters.
+ActivityWatch provides historical active-time data. aw-limiter separately applies restrictions at the desktop or browser level. The repository includes adapters for i3/Sway IPC, generic X11 EWMH/ICCCM, Hyprland IPC, KDE Plasma through a KWin script, and GNOME through a Shell extension. The KDE, GNOME, Hyprland, Sway, generic X11, and live Brave paths compile and have automated protocol tests, but still need runtime verification in their named sessions. Only i3 has been exercised end to end in a real desktop session.
 
 The timer, application selection, daily limits, and website selection live in aw-limiter's own web app; they are not configured in the ActivityWatch dashboard. ActivityWatch is accessed through its read-only HTTP API, which defaults to `http://localhost:5600/`.
 
@@ -46,8 +59,9 @@ The timer, application selection, daily limits, and website selection live in aw
 
 ### Dependencies
 
-- Linux and Rust 1.85 or newer, with Cargo.
-- An i3 or Sway session for window discovery and enforcement.
+- Linux and Rust 1.87 or newer, with Cargo.
+- Node.js 22.13 or newer to run dashboard, Brave, and KWin bridge tests.
+- i3/Sway, Hyprland, generic EWMH X11, or KDE Plasma with the KWin bridge for window discovery and enforcement. GNOME bridge code is included, but GNOME Wayland remains unsupported until a Shell version is runtime-verified and listed in its extension metadata.
 - ActivityWatch for application daily limits and site usage limits.
 - Brave for website enforcement.
 - ActivityWatch's browser extension and the aw-limiter extension for website time limits and blocking.
@@ -56,13 +70,25 @@ The daemon has no graphical-toolkit dependency. The dashboard is served locally 
 
 ### Build
 
-From a checkout of this repository:
+From a checkout of this repository (use `--locked` to build the committed dependency graph):
 
 ```bash
-cargo build --release --bins
+cargo build --locked --release --bins
 install -Dm755 target/release/aw-limiter ~/.local/bin/aw-limiter
 install -Dm755 target/release/aw-limiter-native-host ~/.local/bin/aw-limiter-native-host
 ```
+
+Prebuilt Linux x86_64 archives are attached to tagged releases. Install from an archive using [`docs/install.md`](docs/install.md).
+
+On Arch Linux, install Rust and Git, then build from this checkout:
+
+```bash
+sudo pacman -S --needed rustup git
+rustup default stable
+cargo build --locked --release --bins
+```
+
+For a reproducible single-user install and removal flow, see [`docs/install.md`](docs/install.md) and the `scripts/install.sh` / `scripts/uninstall.sh` scripts. They install into the current user's home directory and do not require root.
 
 Ensure `~/.local/bin` is on `PATH`. No configuration file is required. Start the daemon from the desktop session so it inherits the active compositor IPC environment:
 
@@ -70,7 +96,7 @@ Ensure `~/.local/bin` is on `PATH`. No configuration file is required. Start the
 aw-limiter daemon
 ```
 
-An optional user service unit is available at [`integrations/systemd/aw-limiter.service`](integrations/systemd/aw-limiter.service). Before enabling it, ensure the user service manager receives the session's `I3SOCK` or `SWAYSOCK` environment.
+An optional user service unit is available at [`integrations/systemd/aw-limiter.service`](integrations/systemd/aw-limiter.service). It follows `graphical-session.target`; before enabling it, ensure the user service manager receives the session's `I3SOCK`, `SWAYSOCK`, or compositor environment. Some standalone window managers do not activate that target, so start the service from their session startup or run the daemon directly.
 
 ### Brave website extension
 
@@ -84,6 +110,14 @@ An optional user service unit is available at [`integrations/systemd/aw-limiter.
 
 4. Restart Brave so it discovers the native host manifest.
 5. Install and enable ActivityWatch's `aw-watcher-web` extension in Brave to provide site-usage data.
+
+### Desktop bridges
+
+KDE Plasma uses a KWin script; install and enable it using the steps in
+[`docs/install.md`](docs/install.md). GNOME uses a Shell extension, but its
+metadata intentionally lists no supported Shell major until a real GNOME
+session has been tested. Other sessions use their native IPC or generic X11
+backend where available.
 
 The native host manifest is placed under `~/.config/BraveSoftware/Brave-Browser/NativeMessagingHosts/`. Website blocking works without ActivityWatch history; daily website limits require a local Brave web bucket and a matching AFK bucket. Generic Chrome buckets are not used for Brave limits, so aw-limiter will not charge Chrome browsing to Brave.
 
@@ -142,7 +176,7 @@ The dashboard has four views:
 - **Activity:** view available ActivityWatch usage.
 - **Settings:** configure timers, ActivityWatch, enforcement behavior, and diagnostics.
 
-The daemon keeps the timer running when the dashboard is closed. Session timer state is persisted; restriction state is session-local and is not preserved across daemon restarts.
+The daemon keeps the timer running when the dashboard is closed. Timer, policy, and limited backend recovery state are persisted. On startup, backends recover only restrictions they can positively identify as aw-limiter-owned, then the daemon reconciles the active policy and timer; a window with ambiguous ownership is left untouched.
 
 ### Focus and application limits
 
@@ -162,13 +196,13 @@ An environment is marked runtime-tested only after being exercised in that deskt
 |---|---|---|
 | i3 / X11 | Implemented | Runtime-verified: window listing, focus, events, scratchpad hide and restore for tiled and floating windows |
 | Sway / Wayland | Implemented using i3-compatible IPC | Runtime verification pending |
-| Generic X11 (XFCE, Cinnamon, MATE, Openbox) | Not implemented | Not tested |
-| KDE Plasma | Not implemented; KWin bridge planned | Not tested |
-| GNOME | Not implemented; Shell extension planned | Not tested |
-| Hyprland | Not implemented; native IPC adapter planned | Not tested |
+| Generic X11 (XFCE, Cinnamon, MATE, Openbox) | Implemented with EWMH discovery/events and ICCCM minimize/restore where supported | Compiled and unit-tested; live window-manager test pending |
+| KDE Plasma 6 (Wayland/X11) | KWin script and session D-Bus bridge implemented; compiled and protocol-tested | Runtime verification pending; install the KWin script described in [`docs/install.md`](docs/install.md) |
+| GNOME (Wayland/X11) | Shell extension and session D-Bus adapter implemented; compiled and protocol-tested | Runtime verification pending; extension metadata lists no supported Shell major until tested |
+| Hyprland | Native command/event socket adapter implemented; compiled and protocol-tested | Runtime verification pending |
 | Brave website enforcement | MV3 extension and native host implemented | Live Brave blocking not verified |
 
-See the [manual test matrix](docs/manual-test-matrix.md) for detailed verification status and remaining checks. Wayland has no universal window-management API, so desktop adapters require compositor-specific interfaces or extensions.
+See the [manual test matrix](docs/manual-test-matrix.md) for detailed verification status and remaining checks. Wayland has no universal window-management API, so KDE and GNOME use desktop-specific bridges, while Sway and Hyprland use their compositor IPC.
 
 ## Configuration
 
@@ -197,13 +231,17 @@ Run the relevant checks before submitting changes:
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy --all-targets --all-features -- -D warnings
-cargo test --all-features
-cargo build --release --bins
-node --test integrations/aw-limiter/dashboard/dashboard-core.test.mjs integrations/aw-limiter/dashboard/timer.test.mjs
+cargo clippy --locked --all-targets --all-features -- -D warnings
+cargo test --locked --all-targets --all-features
+cargo build --locked --release --all-features --bins
+node --test --test-timeout=10000 --test-force-exit integrations/aw-limiter/dashboard/*.test.mjs extensions/brave/*.test.mjs extensions/kwin/main.test.mjs
 ```
 
-The complete desktop and website integration matrix requires the appropriate graphical session, ActivityWatch, and Brave. Consult [`ARCHITECTURE.md`](ARCHITECTURE.md) and [`docs/manual-test-matrix.md`](docs/manual-test-matrix.md) before changing backend behavior.
+The complete desktop and website integration matrix requires the appropriate graphical session, ActivityWatch, and Brave. Consult [`ARCHITECTURE.md`](ARCHITECTURE.md) and [`docs/manual-test-matrix.md`](docs/manual-test-matrix.md) before changing backend behavior. CI checks the declared Rust 1.87 floor and stable; its passing checks are the release baseline.
+
+## Releases
+
+Tagged `vX.Y.Z` releases are built only after the Rust and browser/bridge CI jobs pass. The release workflow checks that the tag matches `Cargo.toml`, then publishes an `x86_64-unknown-linux-gnu` archive and SHA-256 checksum. Source builds remain available for other architectures. Review [`RELEASING.md`](RELEASING.md) and the [manual desktop matrix](docs/manual-test-matrix.md) before tagging; a green build does not replace runtime verification in each advertised desktop session.
 
 ## Thanks
 
@@ -214,6 +252,12 @@ The project follows public interfaces and documentation from [ActivityWatch](htt
 Bug reports, questions, and pull requests are welcome through the issue tracker and contribution process of the repository hosting this checkout. Please include the desktop session, protocol, relevant `aw-limiter doctor` output, and steps to reproduce. Do not include ActivityWatch API keys, browsing URLs, or other private data in reports.
 
 Keep compatibility claims tied to the [manual test matrix](docs/manual-test-matrix.md), run the relevant checks from [Development](#development), and document desktop-specific behavior when changing an adapter. Changes to restriction behavior should preserve user data and use normal close requests where possible.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the development and review checklist. Report security issues through the private route in [SECURITY.md](SECURITY.md).
+
+## Changelog
+
+Release history follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning. See [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

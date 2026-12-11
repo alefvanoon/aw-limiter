@@ -247,7 +247,7 @@ impl Daemon {
         Ok(Self {
             controller,
             timer: Timer::default(),
-            timer_path: Timer::path(),
+            timer_path: Timer::path()?,
             timer_dirty: false,
             manual_focus: false,
             desktop_connected: true,

@@ -1,12 +1,17 @@
 const HOST = 'org.aw_limiter';
+const RULE_ID_START = 10000;
+const RULE_ID_END = RULE_ID_START + 5000;
 let port;
 let updates = Promise.resolve();
 let reconnectDelayMinutes = 0.5;
 
 async function replaceRules(addRules) {
   const existing = await chrome.declarativeNetRequest.getSessionRules();
+  const ownedRuleIds = existing
+    .map((rule) => rule.id)
+    .filter((id) => Number.isInteger(id) && id >= RULE_ID_START && id < RULE_ID_END);
   await chrome.declarativeNetRequest.updateSessionRules({
-    removeRuleIds: existing.map((rule) => rule.id),
+    removeRuleIds: ownedRuleIds,
     addRules,
   });
 }
@@ -17,7 +22,7 @@ function rulesFor(snapshot) {
     const host = typeof rule.host === 'string' ? rule.host.toLowerCase() : '';
     if (!/^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/.test(host)) return [];
     return [{
-      id: 10000 + index,
+      id: RULE_ID_START + index,
       priority: 1,
       action: { type: 'redirect', redirect: { extensionPath: '/blocked.html' } },
       condition: { urlFilter: `||${host}^`, resourceTypes: ['main_frame'] },

@@ -23,6 +23,19 @@ fn wayland_display_does_not_select_x11() {
 }
 
 #[test]
+fn explicit_x11_session_ignores_a_stale_wayland_display_hint() {
+    let env = HashMap::from([
+        ("XDG_SESSION_TYPE".to_owned(), "x11".to_owned()),
+        ("WAYLAND_DISPLAY".to_owned(), "stale-wayland-0".to_owned()),
+        ("DISPLAY".to_owned(), ":0".to_owned()),
+    ]);
+
+    let candidates = candidates_for_environment(&env);
+
+    assert!(candidates.contains(&BackendKind::X11));
+}
+
+#[test]
 fn native_socket_candidates_precede_x11() {
     let env = HashMap::from([
         ("XDG_SESSION_TYPE".to_owned(), "x11".to_owned()),
@@ -106,4 +119,19 @@ async fn native_socket_probe_beats_environment_hint() {
     assert_eq!(kind, BackendKind::I3);
     assert_eq!(backend.name(), "i3");
     server.await.expect("fake compositor should exit");
+}
+
+#[tokio::test]
+async fn explicit_x11_backend_requires_a_display_connection() {
+    let result = detect_backend(DetectionOptions {
+        requested: BackendKind::X11,
+        environment: HashMap::new(),
+    })
+    .await;
+    let error = match result {
+        Err(error) => error,
+        Ok((kind, _)) => panic!("expected X11 connection failure, selected {kind:?}"),
+    };
+
+    assert!(error.to_string().contains("DISPLAY is unset"));
 }

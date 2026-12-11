@@ -1,0 +1,8 @@
+{
+  "uuid": "aw-limiter@alefvanoon.github.io",
+  "name": "aw-limiter GNOME bridge",
+  "description": "Window discovery and reversible minimization bridge for aw-limiter. No GNOME Shell versions are declared until runtime verification is completed.",
+  "url": "https://github.com/alefvanoon/aw-limiter",
+  "version": 1,
+  "shell-version": []
+}

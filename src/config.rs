@@ -1,3 +1,5 @@
+use std::net::IpAddr;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -29,11 +31,7 @@ impl ActivityWatchConfig {
     pub fn validate(&self) -> Result<()> {
         let url = reqwest::Url::parse(&self.base_url)
             .map_err(|error| Error::Config(format!("invalid ActivityWatch base URL: {error}")))?;
-        if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
-            return Err(Error::Config(
-                "ActivityWatch base URL must be an absolute HTTP or HTTPS URL".into(),
-            ));
-        }
+        validate_activitywatch_url(&url)?;
         if self.window_bucket.trim().is_empty() || self.afk_bucket.trim().is_empty() {
             return Err(Error::Config(
                 "ActivityWatch bucket settings must be `auto` or a bucket id".into(),
@@ -41,6 +39,32 @@ impl ActivityWatchConfig {
         }
         Ok(())
     }
+}
+
+pub(crate) fn validate_activitywatch_url(url: &reqwest::Url) -> Result<()> {
+    let Some(host) = url.host_str() else {
+        return Err(Error::Config(
+            "ActivityWatch base URL must be an absolute HTTP or HTTPS URL".into(),
+        ));
+    };
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(Error::Config(
+            "ActivityWatch base URL must be an absolute HTTP or HTTPS URL".into(),
+        ));
+    }
+    let loopback = host.eq_ignore_ascii_case("localhost")
+        || host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<IpAddr>()
+            .is_ok_and(|address| address.is_loopback());
+    if url.scheme() == "http" && !loopback {
+        return Err(Error::Config(
+            "ActivityWatch must use HTTPS unless the server is on localhost or a loopback address"
+                .into(),
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]

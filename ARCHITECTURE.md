@@ -20,7 +20,7 @@ Browser ── loopback HTTP app ───────────────�
 daemon event loop ◀── budget evaluations ── budget monitor ── ActivityWatch API
 ```
 
-Only i3/Sway currently has a real adapter. The X11, Hyprland, KDE, and GNOME paths are research and implementation plans, not active integrations. Environment detection must not mistake XWayland's `DISPLAY` for a generic X11 session when Wayland is active.
+The repository implements i3/Sway IPC, generic X11 EWMH/ICCCM, Hyprland IPC, a KWin script bridge, and a GNOME Shell extension bridge. All five adapter paths compile and have protocol or unit tests. i3 is the only one runtime-verified end to end here; the manual matrix records the pending Sway, X11, Plasma, GNOME, Hyprland, and Brave session checks. Environment detection must not mistake XWayland's `DISPLAY` for a generic X11 session when Wayland is active.
 
 ## Module responsibilities
 
@@ -28,6 +28,10 @@ Only i3/Sway currently has a real adapter. The X11, Hyprland, KDE, and GNOME pat
 - `desktop/backend.rs`: object-safe async interface, capabilities, reversible restriction operations, graceful close requests, and restore receipts.
 - `desktop/detection.rs`: environment hints, desktop priority, live i3/Sway IPC validation, and explicit unavailable results for unimplemented adapters.
 - `desktop/backends/i3_sway.rs`: bounded i3-compatible IPC framing, tree parsing, event subscription, reversible scratchpad movement, workspace and floating-state restoration, and protocol-checked close requests.
+- `desktop/backends/x11.rs`: EWMH client discovery and focus, X property/event subscriptions, per-window ICCCM minimization checks, and receipt-based restoration.
+- `desktop/backends/hyprland.rs`: short-lived command socket requests, bounded socket2 events, session-scoped client IDs, and reversible special-workspace restrictions.
+- `desktop/backends/kde.rs`: KWin script D-Bus bridge with versioned snapshots/events, bounded command polling, identity checks, and ownership-token restoration.
+- `desktop/backends/gnome.rs`: GNOME Shell D-Bus client with versioned normalized window events and per-window minimize/restore/close support checks.
 - `desktop/backends/mock.rs`: in-memory backend for enforcement tests; never selected by the real detector.
 - `enforcement/matcher.rs`: exact case-insensitive alias matching across app ID, desktop app ID, X11 class and instance; titles do not identify apps.
 - `enforcement/controller.rs`: independent manual, Focus, and budget reasons; Focus close-request tracking, idempotent reversible receipts, event reaction, reconciliation, and restoration.
@@ -58,10 +62,10 @@ Focus uses a separate close operation. On i3 and Sway X11/XWayland windows, aw-l
 
 ### Researched but unimplemented adapters
 
-- **Generic X11:** use x11rb and EWMH/ICCCM properties/events; report only window-manager features found at runtime. The [EWMH specification](https://specifications.freedesktop.org/wm/latest/) does not make all operations mandatory.
-- **Hyprland:** use the compositor's request and event sockets. A hide strategy would record and restore the original workspace; [Hyprland IPC](https://wiki.hypr.land/ipc/) is compositor-specific.
-- **KDE Plasma:** use a KWin script for window objects and operations, with a Rust bridge over session D-Bus. KWin's [scripting API](https://develop.kde.org/docs/plasma/kwin/api/) is the source of window and lifecycle access; a generic Wayland toplevel API is not assumed.
-- **GNOME Wayland:** use a GNOME Shell extension and Mutter's window API, then communicate with Rust over session D-Bus. The [Meta.Window API](https://gnome.pages.gitlab.gnome.org/mutter/meta/class.Window.html) is version-sensitive and only the extension can provide compositor window access on Wayland.
+- **Generic X11:** the x11rb adapter uses EWMH/ICCCM properties and events and reports minimize capability only when both the window manager and target window advertise support. The [EWMH specification](https://specifications.freedesktop.org/wm/latest/) does not make every operation mandatory. Runtime verification on non-i3 managers remains pending.
+- **Hyprland:** the adapter uses the compositor's request and event sockets. Restrictions move a window to an aw-limiter-owned special workspace and restore only while the window remains there; minimize is explicitly unsupported. See [Hyprland IPC](https://wiki.hypr.land/ipc/).
+- **KDE Plasma:** the Rust daemon exports a versioned session D-Bus bridge; the KWin script initiates registration, event delivery, command polling, and acknowledgments because scripts do not expose arbitrary methods. The implementation uses KWin's [scripting API](https://develop.kde.org/docs/plasma/kwin/api/); runtime verification remains pending.
+- **GNOME:** the GJS extension exposes Mutter window discovery and operations over session D-Bus. It checks per-window minimize and close support and records restore receipts. The version-sensitive [Meta.Window API](https://gnome.pages.gitlab.gnome.org/mutter/meta/class.Window.html) is accessed only through the extension; the metadata deliberately lists no supported Shell major until a real session is tested.
 
 The project researched [awatcher](https://github.com/2e3s/awatcher), ActivityWatch, aw-server-rust, i3, Sway, Hyprland and KWin. awatcher already observes windows on multiple desktops but is coupled to watcher/reporting behavior and does not provide the enforcement operations here. No upstream code was copied; integration choices are based on upstream protocol/API documentation. ActivityWatch metadata uses GET requests; usage uses a read-only POST to the documented [query endpoint](https://docs.activitywatch.net/en/latest/api/rest.html). The query intersects window events with `not-afk` intervals before aggregating by app.
 

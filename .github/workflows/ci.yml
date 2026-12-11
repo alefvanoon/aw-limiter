@@ -1,0 +1,123 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: Rust (${{ matrix.toolchain }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: ["1.87.0", stable]
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust toolchain
+        run: rustup toolchain install "${{ matrix.toolchain }}" --profile minimal --component rustfmt --component clippy
+
+      - name: Check formatting
+        if: matrix.toolchain == 'stable'
+        run: cargo +stable fmt --all -- --check
+
+      - name: Run Clippy
+        if: matrix.toolchain == 'stable'
+        run: cargo +stable clippy --locked --all-targets --all-features -- -D warnings
+
+      - name: Run Rust tests
+        run: cargo +"${{ matrix.toolchain }}" test --locked --all-targets --all-features
+
+      - name: Build release binaries
+        run: cargo +"${{ matrix.toolchain }}" build --locked --release --all-features --bins
+
+      - name: Verify the user service unit
+        if: matrix.toolchain == 'stable'
+        run: |
+          install -Dm755 target/release/aw-limiter "$HOME/.local/bin/aw-limiter"
+          systemd-analyze --user verify integrations/systemd/aw-limiter.service
+
+      - name: Smoke-test user install and removal
+        if: matrix.toolchain == 'stable'
+        run: sh scripts/test-install.sh
+
+  web:
+    name: Dashboard and desktop/browser bridges
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - name: Check JavaScript syntax
+        run: |
+          find integrations/aw-limiter/dashboard extensions/brave extensions/kwin extensions/gnome -type f \( -name '*.js' -o -name '*.mjs' \) -print0 | xargs -0 -r -n1 node --check
+
+      - name: Run dashboard and Brave tests
+        run: timeout 120s node --test --test-timeout=10000 --test-force-exit integrations/aw-limiter/dashboard/*.test.mjs extensions/brave/*.test.mjs extensions/kwin/main.test.mjs
+
+      - name: Validate extension manifests
+        run: node -e "for (const path of ['extensions/brave/manifest.json', 'extensions/kwin/metadata.json', 'extensions/gnome/metadata.json']) JSON.parse(require('node:fs').readFileSync(path, 'utf8'))"
+
+  release:
+    name: Publish tagged Linux release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [rust, web]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      TAG_NAME: ${{ github.ref_name }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal
+
+      - name: Check tag matches Cargo version
+        run: |
+          version="$(cargo +stable metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "aw-limiter") | .version')"
+          test "v${version}" = "$TAG_NAME"
+
+      - name: Build release binaries
+        run: cargo +stable build --locked --release --all-features --bins
+
+      - name: Package Linux assets and checksums
+        run: |
+          package="aw-limiter-${TAG_NAME}-x86_64-unknown-linux-gnu"
+          mkdir -p "dist/${package}/bin" "dist/${package}/extensions" "dist/${package}/docs" "dist/${package}/integrations/systemd"
+          install -m 755 target/release/aw-limiter "dist/${package}/bin/aw-limiter"
+          install -m 755 target/release/aw-limiter-native-host "dist/${package}/bin/aw-limiter-native-host"
+          cp README.md CHANGELOG.md LICENSE ARCHITECTURE.md SECURITY.md RELEASING.md "dist/${package}/"
+          cp docs/install.md docs/privacy.md docs/manual-test-matrix.md "dist/${package}/docs/"
+          cp -R extensions/brave extensions/kwin extensions/gnome "dist/${package}/extensions/"
+          cp integrations/systemd/aw-limiter.service "dist/${package}/integrations/systemd/"
+          tar -C dist -czf "dist/${package}.tar.gz" "${package}"
+          (cd dist && sha256sum "${package}.tar.gz" > SHA256SUMS)
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$TAG_NAME" dist/*.tar.gz dist/SHA256SUMS --verify-tag --generate-notes --repo "$GITHUB_REPOSITORY"

@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use tokio::time::Duration;
 
 use crate::{
-    config::ActivityWatchConfig,
+    config::{ActivityWatchConfig, validate_activitywatch_url},
     error::{Error, Result},
 };
 
@@ -77,17 +77,16 @@ impl ActivityWatchClient {
     pub fn new(config: &ActivityWatchConfig) -> Result<Self> {
         let mut base_url = Url::parse(&config.base_url)
             .map_err(|error| Error::Config(format!("invalid ActivityWatch base URL: {error}")))?;
-        if !matches!(base_url.scheme(), "http" | "https") || base_url.host_str().is_none() {
-            return Err(Error::Config(
-                "ActivityWatch base URL must be an absolute HTTP or HTTPS URL".into(),
-            ));
-        }
+        validate_activitywatch_url(&base_url)?;
         if !base_url.path().ends_with('/') {
             let path = format!("{}/", base_url.path());
             base_url.set_path(&path);
         }
         let http = Client::builder()
             .timeout(Duration::from_secs(8))
+            // ActivityWatch requests may carry a bearer key; do not follow
+            // redirects with that credential attached.
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|error| Error::ActivityWatchUnavailable(error.to_string()))?;
         Ok(Self {

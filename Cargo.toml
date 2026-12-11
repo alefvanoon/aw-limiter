@@ -2,9 +2,12 @@
 name = "aw-limiter"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.87"
 license = "MPL-2.0"
 description = "Cross-desktop application window limiter for Linux"
+repository = "https://github.com/alefvanoon/aw-limiter"
+keywords = ["activitywatch", "focus", "linux", "productivity"]
+categories = ["command-line-utilities"]
 
 [lib]
 name = "aw_limiter"
@@ -19,6 +22,7 @@ axum = { version = "0.8.9", features = ["json"] }
 async-trait = "0.1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap = { version = "4.5", features = ["derive"] }
+futures-util = "0.3"
 libc = "0.2"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
@@ -29,6 +33,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 uuid = { version = "1", features = ["serde", "v4"] }
 x11rb = "0.13"
+zbus = { version = "5", default-features = false, features = ["tokio"] }
 
 [dev-dependencies]
 tempfile = "3"

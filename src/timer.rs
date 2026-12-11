@@ -1,5 +1,6 @@
 use std::{
     collections::BTreeMap,
+    ffi::OsStr,
     fs,
     path::{Path, PathBuf},
 };
@@ -204,14 +205,13 @@ pub(crate) struct Timer {
 }
 
 impl Timer {
-    pub(crate) fn path() -> PathBuf {
-        let base = std::env::var_os("XDG_STATE_HOME")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .unwrap_or_else(|| {
-                PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/state")
-            });
-        base.join("aw-limiter/timer.json")
+    pub(crate) fn path() -> Result<PathBuf> {
+        let xdg_state_home = std::env::var_os("XDG_STATE_HOME");
+        let home = std::env::var_os("HOME");
+        Ok(
+            resolve_state_directory(xdg_state_home.as_deref(), home.as_deref())?
+                .join("aw-limiter/timer.json"),
+        )
     }
 
     pub(crate) fn load(path: &Path) -> Result<Self> {
@@ -224,6 +224,14 @@ impl Timer {
         };
         let timer: Self = serde_json::from_slice(&contents)?;
         timer.durations.validate()?;
+        let daily_totals_valid = timer.days.iter().all(|(date, total)| {
+            NaiveDate::parse_from_str(date, "%Y-%m-%d")
+                .is_ok_and(|parsed| parsed.to_string() == *date)
+                && total.focus_ms >= 0
+        });
+        if !daily_totals_valid {
+            return Err(Error::Config("invalid persisted daily timer totals".into()));
+        }
         let session_valid = (MINUTE_MS..=180 * MINUTE_MS).contains(&timer.session_ms);
         let valid = match timer.interval {
             Interval::Idle => true,
@@ -370,6 +378,19 @@ impl Timer {
     }
 
     pub(crate) fn apply(&mut self, command: TimerCommand, now: i64) -> Result<()> {
+        self.validate_command(&command)?;
+        match command {
+            TimerCommand::SelectFocusMode { .. }
+            | TimerCommand::StartFocusMode
+            | TimerCommand::PauseFocusMode
+            | TimerCommand::ResumeFocusMode
+            | TimerCommand::EndFocusMode
+            | TimerCommand::ResetFocusMode => self.apply_focus_mode_command(command, now),
+            _ => self.apply_pomodoro_command(command, now),
+        }
+    }
+
+    fn validate_command(&self, command: &TimerCommand) -> Result<()> {
         let active = matches!(
             self.interval,
             Interval::Running { .. } | Interval::Paused { .. }
@@ -381,32 +402,26 @@ impl Timer {
         match command {
             TimerCommand::Start {
                 mode: TimerMode::Focus,
-            } if focus_mode_active => {
-                return Err(Error::Config(
-                    "end Focus Mode before starting a Pomodoro session".into(),
-                ));
-            }
-            TimerCommand::StartFocusMode if active && self.mode == TimerMode::Focus => {
-                return Err(Error::Config(
-                    "end the Pomodoro session before starting Focus Mode".into(),
-                ));
-            }
-            TimerCommand::SelectFocusMode { .. } if focus_mode_active => {
-                return Err(Error::Config(
-                    "pause and end Focus Mode before changing its timer mode".into(),
-                ));
-            }
-            TimerCommand::SelectFocusMode { mode } => {
-                self.focus_mode.mode = mode;
-                self.focus_mode.interval = Interval::Idle;
-                self.focus_mode.session_ms = 0;
-                self.focus_mode.timer_elapsed_ms = 0;
-            }
+            } if focus_mode_active => Err(Error::Config(
+                "end Focus Mode before starting a Pomodoro session".into(),
+            )),
+            TimerCommand::StartFocusMode if active && self.mode == TimerMode::Focus => Err(
+                Error::Config("end the Pomodoro session before starting Focus Mode".into()),
+            ),
+            TimerCommand::SelectFocusMode { .. } if focus_mode_active => Err(Error::Config(
+                "pause and end Focus Mode before changing its timer mode".into(),
+            )),
             TimerCommand::Select { .. } | TimerCommand::Start { .. } if active => {
-                return Err(Error::Config(
+                Err(Error::Config(
                     "end the current session before starting or selecting another".into(),
-                ));
+                ))
             }
+            _ => Ok(()),
+        }
+    }
+
+    fn apply_pomodoro_command(&mut self, command: TimerCommand, now: i64) -> Result<()> {
+        match command {
             TimerCommand::Select { mode } => {
                 self.mode = mode;
                 self.interval = Interval::Idle;
@@ -455,6 +470,31 @@ impl Timer {
                 };
                 durations.validate()?;
                 self.durations = durations;
+            }
+            TimerCommand::Pause => {
+                return Err(Error::Config("only a running timer can be paused".into()));
+            }
+            TimerCommand::Resume => {
+                return Err(Error::Config("only a paused timer can be resumed".into()));
+            }
+            _ => return Err(Error::Config("invalid Pomodoro timer command".into())),
+        }
+        Ok(())
+    }
+
+    fn apply_focus_mode_command(&mut self, command: TimerCommand, now: i64) -> Result<()> {
+        match command {
+            TimerCommand::SelectFocusMode { mode } => {
+                self.focus_mode.mode = mode;
+                self.focus_mode.interval = Interval::Idle;
+                self.focus_mode.session_ms = 0;
+                self.focus_mode.timer_elapsed_ms = 0;
+            }
+            TimerCommand::ResetFocusMode => {
+                self.record_focus_mode_elapsed(now);
+                self.focus_mode.interval = Interval::Idle;
+                self.focus_mode.session_ms = 0;
+                self.focus_mode.timer_elapsed_ms = 0;
             }
             TimerCommand::StartFocusMode => {
                 self.focus_mode.timer_elapsed_ms = 0;
@@ -534,12 +574,7 @@ impl Timer {
                     "only a paused Focus Mode can be resumed".into(),
                 ));
             }
-            TimerCommand::Pause => {
-                return Err(Error::Config("only a running timer can be paused".into()));
-            }
-            TimerCommand::Resume => {
-                return Err(Error::Config("only a paused timer can be resumed".into()));
-            }
+            _ => return Err(Error::Config("invalid Focus Mode timer command".into())),
         }
         Ok(())
     }
@@ -666,6 +701,25 @@ impl Timer {
             },
         }
     }
+}
+
+fn resolve_state_directory(
+    xdg_state_home: Option<&OsStr>,
+    home: Option<&OsStr>,
+) -> Result<PathBuf> {
+    if let Some(path) = xdg_state_home
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+    {
+        return Ok(path);
+    }
+    if let Some(path) = home.map(PathBuf::from).filter(|path| path.is_absolute()) {
+        return Ok(path.join(".local/state"));
+    }
+    Err(Error::Config(
+        "cannot determine timer state directory: XDG_STATE_HOME or HOME must be an absolute path"
+            .into(),
+    ))
 }
 
 fn remaining(interval: Interval, idle_ms: i64, now: i64) -> i64 {
@@ -977,5 +1031,42 @@ mod tests {
         assert_eq!(timer.expire_focus_mode(deadline), Some(()));
         assert_eq!(timer.view(deadline).today.focus_seconds, 60 * 60);
         assert_eq!(timer.view(deadline).today.completed, 1);
+    }
+
+    #[test]
+    fn persisted_daily_totals_reject_invalid_dates_and_negative_time() {
+        let mut rejected = Vec::new();
+        for (date, focus_ms) in [("2026-02-30", 0), ("2026-12-11", -1)] {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("timer.json");
+            let mut persisted = serde_json::to_value(Timer::default()).unwrap();
+            let mut days = serde_json::Map::new();
+            days.insert(
+                date.to_owned(),
+                serde_json::json!({"focus_ms": focus_ms, "completed": 0}),
+            );
+            persisted["days"] = serde_json::Value::Object(days);
+            fs::write(&path, serde_json::to_vec(&persisted).unwrap()).unwrap();
+
+            rejected.push(matches!(Timer::load(&path), Err(Error::Config(_))));
+        }
+        assert_eq!(rejected, [true, true]);
+    }
+
+    #[test]
+    fn state_directory_never_falls_back_to_a_relative_path() {
+        use std::ffi::OsStr;
+
+        assert_eq!(
+            resolve_state_directory(Some(OsStr::new("/var/lib/user")), None).unwrap(),
+            PathBuf::from("/var/lib/user")
+        );
+        assert_eq!(
+            resolve_state_directory(Some(OsStr::new("relative")), Some(OsStr::new("/home/user")))
+                .unwrap(),
+            PathBuf::from("/home/user/.local/state")
+        );
+        assert!(resolve_state_directory(None, None).is_err());
+        assert!(resolve_state_directory(None, Some(OsStr::new("relative"))).is_err());
     }
 }

@@ -1,9 +1,11 @@
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use aw_limiter::activitywatch::{
-    ActivityWatchEvent, BucketMetadata, aggregate_app_usage, select_afk_bucket,
-    select_window_bucket,
+    ActivityWatchClient, ActivityWatchEvent, BucketMetadata, aggregate_app_usage,
+    select_afk_bucket, select_window_bucket,
 };
+use aw_limiter::config::ActivityWatchConfig;
 use serde_json::json;
 
 fn metadata(client: &str, bucket_type: &str, hostname: &str) -> BucketMetadata {
@@ -203,4 +205,56 @@ fn ignores_missing_app_and_invalid_durations() {
     ];
 
     assert!(aggregate_app_usage(&events).is_empty());
+}
+
+#[tokio::test]
+async fn activitywatch_client_does_not_follow_redirects() {
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+        time::timeout,
+    };
+
+    let redirected = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let redirected_address = redirected.local_addr().unwrap();
+    let redirected_requests = tokio::spawn(async move {
+        let mut requests = 0;
+        while let Ok(Ok((mut stream, _))) =
+            timeout(Duration::from_millis(200), redirected.accept()).await
+        {
+            let mut request = [0; 2048];
+            let _ = stream.read(&mut request).await;
+            requests += 1;
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+                .await
+                .unwrap();
+        }
+        requests
+    });
+
+    let source = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let source_address = source.local_addr().unwrap();
+    let source_task = tokio::spawn(async move {
+        while let Ok(Ok((mut stream, _))) =
+            timeout(Duration::from_millis(200), source.accept()).await
+        {
+            let mut request = [0; 2048];
+            let _ = stream.read(&mut request).await;
+            let response = format!(
+                "HTTP/1.1 302 Found\r\nLocation: http://{redirected_address}/collect\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+        }
+    });
+
+    let config = ActivityWatchConfig {
+        base_url: format!("http://{source_address}/"),
+        api_key: Some("do-not-forward".into()),
+        ..ActivityWatchConfig::default()
+    };
+    let client = ActivityWatchClient::new(&config).unwrap();
+    assert!(client.status().await.is_err());
+    source_task.await.unwrap();
+    assert_eq!(redirected_requests.await.unwrap(), 0);
 }

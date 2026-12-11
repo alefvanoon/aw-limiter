@@ -1,0 +1,19 @@
+{
+  "KPlugin": {
+    "Name": "aw-limiter",
+    "Description": "Window discovery and reversible restrictions for aw-limiter",
+    "Icon": "preferences-system-windows",
+    "Authors": [
+      {
+        "Name": "aw-limiter contributors"
+      }
+    ],
+    "Id": "org.awlimiter.kwin",
+    "Version": "0.1.0",
+    "License": "MPL-2.0",
+    "Website": "https://github.com/alefvanoon/aw-limiter"
+  },
+  "X-Plasma-API": "javascript",
+  "X-Plasma-MainScript": "code/main.js",
+  "KPackageStructure": "KWin/Script"
+}

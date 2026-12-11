@@ -34,3 +34,25 @@ fn dashboard_activitywatch_settings_validate_urls_and_buckets() {
     settings.window_bucket.clear();
     assert!(settings.validate().is_err());
 }
+
+#[test]
+fn activitywatch_plain_http_is_limited_to_loopback_hosts() {
+    for base_url in [
+        "http://localhost:5600/",
+        "http://127.0.0.1:5600/",
+        "http://[::1]:5600/",
+        "https://activitywatch.example/",
+    ] {
+        let config = ActivityWatchConfig {
+            base_url: base_url.into(),
+            ..ActivityWatchConfig::default()
+        };
+        assert!(config.validate().is_ok(), "expected {base_url} to be valid");
+    }
+
+    let remote_http = ActivityWatchConfig {
+        base_url: "http://activitywatch.example:5600/".into(),
+        ..ActivityWatchConfig::default()
+    };
+    assert!(remote_http.validate().is_err());
+}

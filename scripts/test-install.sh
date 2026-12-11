@@ -1,0 +1,70 @@
+#!/bin/sh
+set -eu
+
+repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
+test_root=$(mktemp -d /tmp/aw-limiter-install-test.XXXXXX)
+trap 'rm -rf -- "$test_root"' EXIT
+
+mkdir -p "$test_root/home" "$test_root/config/aw-limiter" "$test_root/fakebin"
+mkdir -p "$test_root/custom-target/release"
+install -m 0755 "$repo_root/target/release/aw-limiter" "$test_root/custom-target/release/aw-limiter"
+install -m 0755 "$repo_root/target/release/aw-limiter-native-host" "$test_root/custom-target/release/aw-limiter-native-host"
+cat > "$test_root/fakebin/cargo" <<'STUB'
+#!/bin/sh
+printf '%s\n' called >> "$CARGO_LOG"
+STUB
+cat > "$test_root/fakebin/systemctl" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$*" >> "$SYSTEMCTL_LOG"
+STUB
+chmod +x "$test_root/fakebin/cargo" "$test_root/fakebin/systemctl"
+
+export HOME="$test_root/home"
+export XDG_CONFIG_HOME="$test_root/config"
+export CARGO="$test_root/fakebin/cargo"
+export CARGO_TARGET_DIR="$test_root/custom-target"
+export CARGO_LOG="$test_root/cargo.log"
+export SYSTEMCTL_LOG="$test_root/systemctl.log"
+export PATH="$test_root/fakebin:$PATH"
+
+if "$repo_root/scripts/install.sh" invalid-extension-id >"$test_root/invalid.out" 2>&1; then
+    printf 'installer accepted an invalid Brave extension ID\n' >&2
+    exit 1
+fi
+if [ -e "$CARGO_LOG" ]; then
+    printf 'installer attempted a build before validating its arguments\n' >&2
+    exit 1
+fi
+
+"$repo_root/scripts/install.sh" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+bin_dir="$HOME/.local/bin"
+service="$XDG_CONFIG_HOME/systemd/user/aw-limiter.service"
+host_manifest="$XDG_CONFIG_HOME/BraveSoftware/Brave-Browser/NativeMessagingHosts/org.aw_limiter.json"
+test -x "$bin_dir/aw-limiter"
+test -x "$bin_dir/aw-limiter-native-host"
+test -f "$service"
+cmp -s "$repo_root/integrations/systemd/aw-limiter.service" "$service"
+test -f "$host_manifest"
+grep -q 'chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$host_manifest"
+test "$(wc -l < "$CARGO_LOG")" -eq 1
+test ! -e "$SYSTEMCTL_LOG"
+
+foreign_host_dir="$XDG_CONFIG_HOME/BraveSoftware/Brave-Browser-Dev/NativeMessagingHosts"
+mkdir -p "$foreign_host_dir"
+foreign_manifest="$foreign_host_dir/org.aw_limiter.json"
+printf '{ "name": "org.some_other_tool" }\n' > "$foreign_manifest"
+printf 'retain user policy\n' > "$XDG_CONFIG_HOME/aw-limiter/dashboard-policy.json"
+
+"$repo_root/scripts/uninstall.sh"
+
+test ! -e "$bin_dir/aw-limiter"
+test ! -e "$bin_dir/aw-limiter-native-host"
+test ! -e "$service"
+test ! -e "$host_manifest"
+test -f "$foreign_manifest"
+test -f "$XDG_CONFIG_HOME/aw-limiter/dashboard-policy.json"
+grep -q 'disable --now aw-limiter.service' "$SYSTEMCTL_LOG"
+grep -q 'daemon-reload' "$SYSTEMCTL_LOG"
+
+printf 'install/uninstall smoke passed\n'
