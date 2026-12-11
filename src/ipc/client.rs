@@ -43,12 +43,7 @@ pub async fn send_to(path: &Path, command: Command) -> Result<crate::ipc::protoc
         .await
         .map_err(|_| Error::Protocol("daemon response timed out".into()))??;
     let reply = decode_reply_frame(&response)?;
-    if reply.id != id {
-        return Err(Error::Protocol(format!(
-            "response id {} does not match request id {id}",
-            reply.id
-        )));
-    }
+    validate_reply_id(&reply, id)?;
     if !reply.ok {
         let message = reply
             .error
@@ -59,6 +54,24 @@ pub async fn send_to(path: &Path, command: Command) -> Result<crate::ipc::protoc
         });
     }
     Ok(reply)
+}
+
+pub(crate) fn validate_reply_id(
+    reply: &crate::ipc::protocol::Reply,
+    expected_id: u64,
+) -> Result<()> {
+    if reply.id == 0 {
+        return Err(Error::Protocol(
+            "the running daemon could not decode this command; restart it with the installed aw-limiter version".into(),
+        ));
+    }
+    if reply.id != expected_id {
+        return Err(Error::Protocol(format!(
+            "response id {} does not match request id {expected_id}",
+            reply.id
+        )));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -128,6 +141,33 @@ mod tests {
             .await
             .expect_err("legacy daemon rejection should remain an error");
         assert!(matches!(error, Error::Remote(message) if message == "legacy daemon error"));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn legacy_daemon_decode_failure_explains_that_restart_is_required() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("control.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let _request = read_bounded_line(&mut reader).await.unwrap();
+            drop(reader);
+            stream
+                .write_all(br#"{"version":1,"id":0,"ok":false,"error":"unknown command"}"#)
+                .await
+                .unwrap();
+            stream.write_all(b"\n").await.unwrap();
+        });
+
+        let error = send_to(&path, Command::DesktopWindows)
+            .await
+            .expect_err("an old daemon cannot decode newer desktop commands");
+        assert!(
+            matches!(&error, Error::Protocol(message) if message.contains("restart it with the installed aw-limiter version")),
+            "got {error}"
+        );
         server.await.unwrap();
     }
 }

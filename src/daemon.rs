@@ -6,7 +6,7 @@ use std::{collections::BTreeSet, net::SocketAddr, path::PathBuf, sync::Arc, time
 
 use tokio::{
     net::TcpListener,
-    sync::{Semaphore, mpsc, oneshot, watch},
+    sync::{Semaphore, broadcast, mpsc, oneshot, watch},
     time::timeout,
 };
 use tracing::{error, info, warn};
@@ -29,7 +29,7 @@ use crate::{
     error::{Error, Result},
     ipc::{
         protocol::{Command, Reply, ReplyData},
-        server::{ServerRequest, bind_control_socket, serve_connection_with_site_rules},
+        server::{ServerRequest, bind_control_socket, serve_connection_with_streams},
     },
     timer::{Timer, TimerCommand, TimerMode, TimerView},
     website::{bridge::WebsiteBridge, effective_rules},
@@ -146,6 +146,7 @@ pub async fn run_with_backend(requested_backend: BackendKind) -> Result<()> {
     ));
     let (requests, mut request_rx) = mpsc::channel(CONTROL_QUEUE_CAPACITY);
     let client_limit = Arc::new(Semaphore::new(MAX_CLIENT_TASKS));
+    let (desktop_event_tx, _) = broadcast::channel(EVENT_QUEUE_CAPACITY);
 
     info!(backend = daemon.controller.backend().name(), socket = %crate::ipc::server::socket_path().display(), dashboard = %dashboard_url, "daemon started");
     loop {
@@ -165,9 +166,10 @@ pub async fn run_with_backend(requested_backend: BackendKind) -> Result<()> {
                     };
                     let requests = requests.clone();
                     let website_rules = daemon.published_site_rules.clone();
+                    let desktop_events = desktop_event_tx.clone();
                     tokio::spawn(async move {
                         let _permit = permit;
-                        if let Err(error) = serve_connection_with_site_rules(stream, requests, website_rules).await {
+                        if let Err(error) = serve_connection_with_streams(stream, requests, website_rules, desktop_events).await {
                             warn!(%error, "failed to serve local IPC client");
                         }
                     });
@@ -193,7 +195,14 @@ pub async fn run_with_backend(requested_backend: BackendKind) -> Result<()> {
             },
             Some(event) = event_rx.recv() => {
                 daemon.settle_timer().await;
+                let watch_event = match &event {
+                    DesktopEvent::Window(event) => Some(event.clone()),
+                    DesktopEvent::Reconnected { .. } => Some(WindowEvent::BackendReconnected),
+                };
                 daemon.handle_desktop(event).await;
+                if let Some(event) = watch_event {
+                    let _ = desktop_event_tx.send(event);
+                }
             },
             Some(evaluation) = budget_rx.recv() => {
                 daemon.settle_timer().await;
@@ -429,6 +438,16 @@ impl Daemon {
             }
             DesktopEvent::Reconnected { backend, windows } => {
                 async {
+                    if let Err(error) = backend.recover_orphaned_restrictions().await {
+                        warn!(%error, "could not recover owned restrictions after desktop reconnect");
+                    }
+                    let windows = match backend.list_windows().await {
+                        Ok(windows) => windows,
+                        Err(error) => {
+                            warn!(%error, "could not refresh desktop snapshot after restriction recovery");
+                            windows
+                        }
+                    };
                     self.controller.replace_backend(backend)?;
                     self.desktop_connected = true;
                     self.installed = InstalledApplications::discover();
@@ -638,10 +657,6 @@ impl Daemon {
     }
 
     async fn apply_budget(&mut self, evaluation: BudgetEvaluation) -> Result<()> {
-        // A result can already be queued when newer settings cancel its query.
-        if evaluation.revision != self.budget_rules.borrow().revision {
-            return Ok(());
-        }
         // A slow query from yesterday must not reinstate yesterday's restrictions
         // after the monitor has already advanced to today's local date.
         if evaluation.date != chrono::Local::now().date_naive() {
@@ -649,6 +664,13 @@ impl Daemon {
         }
 
         let rules = self.budget_rules.borrow().clone();
+        // Ignore query results made under an old policy. A queued reset is
+        // different: it marks the current local day and must still clear
+        // yesterday's blocks even if a policy edit advanced the revision while
+        // the reset was waiting in the daemon queue.
+        if evaluation.blocked.is_some() && evaluation.revision != rules.revision {
+            return Ok(());
+        }
         match evaluation.kind {
             budget_monitor::BudgetKind::Apps => {
                 let enabled = rules.enabled();
@@ -696,7 +718,6 @@ impl Daemon {
                         warn!(%error, "AW website budget query failed; retaining known blocks");
                     }
                     Some(Err(_)) => {
-                        self.site_budget_blocked.clear();
                         self.site_budget_healthy = false;
                     }
                 }
@@ -850,6 +871,19 @@ async fn handle_request(request: ServerRequest, daemon: &mut Daemon, dashboard_u
                 },
             ))
         }
+        Command::DesktopWindows => controller
+            .backend()
+            .list_windows()
+            .await
+            .map(|windows| Reply::success(id, ReplyData::DesktopWindows { windows })),
+        Command::DesktopFocused => controller
+            .backend()
+            .focused_window()
+            .await
+            .map(|window| Reply::success(id, ReplyData::DesktopFocused { window })),
+        Command::SubscribeDesktopEvents => Err(Error::Protocol(
+            "desktop event subscriptions are only accepted on streaming connections".into(),
+        )),
         Command::SubscribeWebsiteRules => Err(Error::Protocol(
             "website subscriptions are only accepted on streaming connections".into(),
         )),
@@ -887,6 +921,7 @@ mod tests {
     use crate::{
         dashboard::ManagedAppProfile,
         desktop::{backends::mock::MockBackend, model::WindowId},
+        ipc::protocol::{PROTOCOL_VERSION, Request},
     };
 
     fn profile(policy: &mut DashboardPolicy, app: &str) {
@@ -916,6 +951,96 @@ mod tests {
             managed_hidden: false,
             backend_tag: None,
         }
+    }
+
+    #[tokio::test]
+    async fn daemon_owned_backend_serves_desktop_snapshot_and_focus_queries() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut focused = window("firefox");
+        focused.focused = true;
+        let windows = vec![focused.clone(), window("editor")];
+        let backend = Arc::new(MockBackend::new(windows.clone()));
+        let mut daemon = Daemon::new(
+            backend,
+            DashboardPolicy::default(),
+            directory.path().join("policy.json"),
+            vec![],
+        )
+        .unwrap();
+
+        for (id, command) in [(1, Command::DesktopWindows), (2, Command::DesktopFocused)] {
+            let (responder, response) = oneshot::channel();
+            let request = ServerRequest {
+                request: Request {
+                    version: PROTOCOL_VERSION,
+                    id,
+                    command,
+                },
+                responder,
+            };
+            assert!(!handle_request(request, &mut daemon, "http://127.0.0.1:0/").await);
+            let reply = response.await.unwrap();
+            match id {
+                1 => {
+                    let Some(ReplyData::DesktopWindows { windows: actual }) = reply.data else {
+                        panic!("desktop snapshot reply should contain windows");
+                    };
+                    let mut actual_ids = actual
+                        .iter()
+                        .map(|window| window.id.to_string())
+                        .collect::<Vec<_>>();
+                    let mut expected_ids = windows
+                        .iter()
+                        .map(|window| window.id.to_string())
+                        .collect::<Vec<_>>();
+                    actual_ids.sort();
+                    expected_ids.sort();
+                    assert_eq!(actual_ids, expected_ids);
+                }
+                2 => assert!(matches!(
+                    reply.data,
+                    Some(ReplyData::DesktopFocused { window: Some(actual) }) if actual == focused
+                )),
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn reconnect_recovers_owned_windows_before_reapplying_active_restrictions() {
+        let directory = tempfile::tempdir().unwrap();
+        let original_backend = Arc::new(MockBackend::new(vec![]));
+        let reconnected_backend = Arc::new(MockBackend::new(vec![window("firefox")]));
+        reconnected_backend.set_recovery_result(1);
+        let mut policy = DashboardPolicy::default();
+        profile(&mut policy, "firefox");
+        let mut daemon = Daemon::new(
+            original_backend,
+            policy,
+            directory.path().join("policy.json"),
+            vec![],
+        )
+        .unwrap();
+        daemon.controller.block("firefox").await.unwrap();
+        daemon
+            .handle_desktop(DesktopEvent::Window(WindowEvent::BackendDisconnected))
+            .await;
+        assert!(!daemon.desktop_connected);
+
+        let backend: Arc<dyn DesktopBackend> = reconnected_backend.clone();
+        daemon
+            .handle_desktop(DesktopEvent::Reconnected {
+                backend,
+                // This snapshot was taken before orphan recovery. The daemon
+                // must query again after recovery before reconciling policy.
+                windows: vec![],
+            })
+            .await;
+
+        assert!(daemon.desktop_connected);
+        assert_eq!(reconnected_backend.recovery_calls(), 1);
+        let windows = reconnected_backend.list_windows().await.unwrap();
+        assert!(windows[0].managed_hidden);
     }
 
     #[tokio::test]
@@ -1231,6 +1356,83 @@ mod tests {
                 .unwrap()
                 .budget_monitor_enabled
         );
+    }
+
+    #[tokio::test]
+    async fn budget_query_failures_keep_blocks_and_a_queued_day_reset_survives_policy_edits() {
+        let directory = tempfile::tempdir().unwrap();
+        let backend = Arc::new(MockBackend::new(vec![window("firefox")]));
+        let mut policy = DashboardPolicy::default();
+        profile(&mut policy, "firefox");
+        policy.daily_limits.insert("firefox".into(), 60);
+        policy.daily_site_limits.insert("example.org".into(), 60);
+        let mut daemon = Daemon::new(
+            backend.clone(),
+            policy,
+            directory.path().join("policy.json"),
+            vec![],
+        )
+        .unwrap();
+        let date = chrono::Local::now().date_naive();
+
+        daemon
+            .apply_budget(BudgetEvaluation {
+                revision: 0,
+                date,
+                kind: budget_monitor::BudgetKind::Apps,
+                blocked: Some(Ok(BTreeSet::from(["firefox".into()]))),
+            })
+            .await
+            .unwrap();
+        daemon
+            .apply_budget(BudgetEvaluation {
+                revision: 0,
+                date,
+                kind: budget_monitor::BudgetKind::Websites,
+                blocked: Some(Ok(BTreeSet::from(["example.org".into()]))),
+            })
+            .await
+            .unwrap();
+
+        let unavailable = || Error::ActivityWatchUnavailable("offline".into());
+        for kind in [
+            budget_monitor::BudgetKind::Apps,
+            budget_monitor::BudgetKind::Websites,
+        ] {
+            daemon
+                .apply_budget(BudgetEvaluation {
+                    revision: 0,
+                    date,
+                    kind,
+                    blocked: Some(Err(unavailable())),
+                })
+                .await
+                .unwrap();
+        }
+        assert!(backend.list_windows().await.unwrap()[0].managed_hidden);
+        assert!(daemon.site_budget_blocked.contains("example.org"));
+
+        let mut updated_policy = daemon.policy.clone();
+        updated_policy.settings.enforcement.restore_on_shutdown = false;
+        daemon.save_policy(updated_policy).await.unwrap();
+
+        for kind in [
+            budget_monitor::BudgetKind::Apps,
+            budget_monitor::BudgetKind::Websites,
+        ] {
+            daemon
+                .apply_budget(BudgetEvaluation {
+                    revision: 0,
+                    date,
+                    kind,
+                    blocked: None,
+                })
+                .await
+                .unwrap();
+        }
+        assert!(!backend.list_windows().await.unwrap()[0].managed_hidden);
+        assert!(daemon.controller.blocked_apps().is_empty());
+        assert!(daemon.site_budget_blocked.is_empty());
     }
 
     #[tokio::test]

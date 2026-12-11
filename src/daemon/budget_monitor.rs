@@ -106,7 +106,7 @@ pub(super) struct BudgetEvaluation {
     pub revision: u64,
     pub date: NaiveDate,
     pub kind: BudgetKind,
-    /// A day change is delivered before starting its first query.
+    /// Startup and local-day resets are delivered before the first query.
     pub blocked: Option<Result<BTreeSet<String>>>,
 }
 
@@ -127,7 +127,7 @@ async fn monitor_kind(
 ) {
     let mut config = rules.borrow().activitywatch.clone();
     let mut client = ActivityWatchClient::new(&config);
-    let mut announced = None;
+    let mut announced_date = None;
 
     loop {
         let current = rules.borrow_and_update().clone();
@@ -139,7 +139,7 @@ async fn monitor_kind(
         let now = Local::now();
         let date = now.date_naive();
         let enabled = current.enabled_for(kind);
-        if enabled && announced != Some((date, current.revision)) {
+        if enabled && announced_date != Some(date) {
             let evaluation = BudgetEvaluation {
                 revision: current.revision,
                 date,
@@ -149,7 +149,7 @@ async fn monitor_kind(
             if evaluations.send(evaluation).await.is_err() {
                 return;
             }
-            announced = Some((date, current.revision));
+            announced_date = Some(date);
         }
         let next_day = date.succ_opt().and_then(local_day_start);
         let rollover = next_day
@@ -191,12 +191,134 @@ mod tests {
     use super::*;
     use axum::{
         Json, Router,
+        http::StatusCode,
         routing::{get, post},
     };
     use serde_json::{Value, json};
     use tokio::{net::TcpListener, time::timeout};
 
     use crate::dashboard::ManagedAppProfile;
+
+    #[tokio::test]
+    async fn website_daily_limit_blocks_matching_active_activitywatch_usage() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}/", listener.local_addr().unwrap());
+        let timestamp = (Local::now() - chrono::Duration::seconds(90)).to_rfc3339();
+        let app = Router::new()
+            .route(
+                "/api/0/info",
+                get(|| async { Json(json!({"hostname": "test"})) }),
+            )
+            .route(
+                "/api/0/buckets/",
+                get(|| async {
+                    Json(json!({
+                        "window": {"type": "currentwindow", "hostname": "test"},
+                        "afk": {"type": "afkstatus", "hostname": "test"},
+                        "aw-watcher-web-brave_test": {"type": "web.tab.current", "hostname": "test"}
+                    }))
+                }),
+            )
+            .route(
+                "/api/0/query/",
+                post(move |Json(_query): Json<Value>| async move {
+                    Json(json!([[{
+                        "timestamp": timestamp,
+                        "duration": 120,
+                        "data": {"url": "https://news.example.org/article"}
+                    }]]))
+                }),
+            );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let mut policy = DashboardPolicy::default();
+        policy.settings.activitywatch.base_url = base_url;
+        policy.daily_site_limits.insert("example.org".into(), 60);
+        let rules = BudgetRules::from_policy(1, &policy);
+        let client = ActivityWatchClient::new(&policy.settings.activitywatch);
+
+        let blocked = rules
+            .evaluate(&client, BudgetKind::Websites, Local::now())
+            .await
+            .unwrap();
+
+        server.abort();
+        assert_eq!(blocked, BTreeSet::from(["example.org".to_owned()]));
+    }
+
+    #[tokio::test]
+    async fn same_day_policy_updates_do_not_clear_budget_blocks_when_activitywatch_is_down() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}/", listener.local_addr().unwrap());
+        let app = Router::new()
+            .route(
+                "/api/0/info",
+                get(|| async { Json(json!({"hostname": "test"})) }),
+            )
+            .route(
+                "/api/0/buckets/",
+                get(|| async {
+                    Json(json!({
+                        "window": {"type": "currentwindow", "hostname": "test"},
+                        "afk": {"type": "afkstatus", "hostname": "test"},
+                        "aw-watcher-web-brave_test": {"type": "web.tab.current", "hostname": "test"}
+                    }))
+                }),
+            )
+            .route(
+                "/api/0/query/",
+                post(|| async { StatusCode::SERVICE_UNAVAILABLE }),
+            );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let mut policy = DashboardPolicy::default();
+        policy.settings.activitywatch.base_url = base_url;
+        policy.app_profiles.insert(
+            "firefox".into(),
+            ManagedAppProfile {
+                name: "Firefox".into(),
+                aliases: vec!["firefox".into()],
+            },
+        );
+        policy.daily_limits.insert("firefox".into(), 60);
+        policy.daily_site_limits.insert("example.org".into(), 60);
+        let (rules_tx, rules_rx) = watch::channel(BudgetRules::from_policy(1, &policy));
+        let (evaluations, mut results) = mpsc::channel(10);
+        let monitor = tokio::spawn(monitor(rules_rx, evaluations));
+
+        let mut initial_apps = Vec::new();
+        let mut initial_websites = Vec::new();
+        for _ in 0..4 {
+            let evaluation = timeout(std::time::Duration::from_secs(2), results.recv())
+                .await
+                .expect("initial budget evaluation should arrive")
+                .expect("monitor should stay alive");
+            match evaluation.kind {
+                BudgetKind::Apps => initial_apps.push(evaluation.blocked),
+                BudgetKind::Websites => initial_websites.push(evaluation.blocked),
+            }
+        }
+        for initial in [&initial_apps, &initial_websites] {
+            assert_eq!(initial.len(), 2);
+            assert!(initial[0].is_none(), "startup should clear stale blocks");
+            assert!(matches!(initial[1], Some(Err(_))));
+        }
+
+        let mut updated_policy = policy;
+        updated_policy.settings.enforcement.restore_on_shutdown = false;
+        rules_tx.send_replace(BudgetRules::from_policy(2, &updated_policy));
+
+        for _ in 0..2 {
+            let evaluation = timeout(std::time::Duration::from_secs(2), results.recv())
+                .await
+                .expect("updated budget evaluation should arrive")
+                .expect("monitor should stay alive");
+            assert!(matches!(evaluation.blocked, Some(Err(_))));
+        }
+
+        monitor.abort();
+        server.abort();
+    }
 
     #[tokio::test]
     async fn a_slow_website_query_does_not_delay_app_budget_results() {

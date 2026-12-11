@@ -12,17 +12,18 @@ use std::{
 
 use std::time::Duration;
 use tokio::{
-    io::{AsyncRead, AsyncWrite, AsyncWriteExt, split},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, split},
     net::{UnixListener, UnixStream},
-    sync::{mpsc, oneshot},
+    sync::{broadcast, mpsc, oneshot},
     time::timeout,
 };
 
 use crate::{
+    desktop::model::WindowEvent,
     error::{Error, Result},
     ipc::protocol::{
-        PROTOCOL_VERSION, Reply, Request, decode_request_frame, encode_reply_frame,
-        read_bounded_line,
+        Command, DesktopEventMessage, MAX_MESSAGE_BYTES, PROTOCOL_VERSION, Reply, ReplyData,
+        Request, decode_request_frame, encode_reply_frame, read_bounded_line,
     },
     website::bridge::{RuleAcknowledgement, VERSION, WebsiteBridge},
 };
@@ -122,7 +123,7 @@ pub async fn serve_connection(
     stream: UnixStream,
     requests: mpsc::Sender<ServerRequest>,
 ) -> Result<()> {
-    serve_connection_inner(stream, requests, None).await
+    serve_connection_inner(stream, requests, None, None).await
 }
 
 pub async fn serve_connection_with_site_rules<S: AsyncRead + AsyncWrite + Unpin>(
@@ -130,13 +131,23 @@ pub async fn serve_connection_with_site_rules<S: AsyncRead + AsyncWrite + Unpin>
     requests: mpsc::Sender<ServerRequest>,
     rules: WebsiteBridge,
 ) -> Result<()> {
-    serve_connection_inner(stream, requests, Some(rules)).await
+    serve_connection_inner(stream, requests, Some(rules), None).await
+}
+
+pub async fn serve_connection_with_streams<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: S,
+    requests: mpsc::Sender<ServerRequest>,
+    rules: WebsiteBridge,
+    desktop_events: broadcast::Sender<WindowEvent>,
+) -> Result<()> {
+    serve_connection_inner(stream, requests, Some(rules), Some(desktop_events)).await
 }
 
 async fn serve_connection_inner<S: AsyncRead + AsyncWrite + Unpin>(
     stream: S,
     requests: mpsc::Sender<ServerRequest>,
     rules: Option<WebsiteBridge>,
+    desktop_events: Option<broadcast::Sender<WindowEvent>>,
 ) -> Result<()> {
     let (read_half, mut write_half) = split(stream);
     let mut reader = tokio::io::BufReader::new(read_half);
@@ -157,10 +168,47 @@ async fn serve_connection_inner<S: AsyncRead + AsyncWrite + Unpin>(
             return Ok(());
         }
     };
-    if matches!(
-        request.command,
-        crate::ipc::protocol::Command::SubscribeWebsiteRules
-    ) {
+    if matches!(request.command, Command::SubscribeDesktopEvents) {
+        let Some(desktop_events) = desktop_events else {
+            let error =
+                Error::UnsupportedOperation("desktop event subscription is unavailable".into());
+            let reply = Reply::failure_with_error(request.id, &error);
+            write_half.write_all(&encode_reply_frame(&reply)?).await?;
+            return Ok(());
+        };
+        let mut events = desktop_events.subscribe();
+        write_half
+            .write_all(&encode_reply_frame(&Reply::success(
+                request.id,
+                ReplyData::DesktopEventSubscription,
+            ))?)
+            .await?;
+        loop {
+            tokio::select! {
+                event = events.recv() => {
+                    let message = match event {
+                        Ok(event) => DesktopEventMessage::Event {
+                            event: Box::new(event),
+                        },
+                        Err(broadcast::error::RecvError::Lagged(skipped)) => DesktopEventMessage::Lagged { skipped },
+                        Err(broadcast::error::RecvError::Closed) => return Ok(()),
+                    };
+                    let mut frame = serde_json::to_vec(&message)?;
+                    if frame.len() > MAX_MESSAGE_BYTES {
+                        return Err(Error::Protocol(format!("desktop event exceeds {MAX_MESSAGE_BYTES} bytes")));
+                    }
+                    frame.push(b'\n');
+                    write_half.write_all(&frame).await?;
+                }
+                input = reader.read_u8() => match input {
+                    Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(()),
+                    Err(error) => return Err(Error::Io(error)),
+                    Ok(_) => return Err(Error::Protocol("unexpected data after desktop event subscription".into())),
+                }
+            }
+        }
+    }
+    if matches!(request.command, Command::SubscribeWebsiteRules) {
         let Some(bridge) = rules else {
             let error =
                 Error::UnsupportedOperation("website rule subscription is unavailable".into());
@@ -236,7 +284,10 @@ pub fn protocol_version() -> u16 {
 mod tests {
     use super::*;
     use crate::{
-        ipc::protocol::{Command, Request, encode_request_frame},
+        desktop::model::{Window, WindowEvent, WindowId},
+        ipc::protocol::{
+            Command, DesktopEventMessage, Request, decode_reply_frame, encode_request_frame,
+        },
         website::WebsiteBlockRule,
     };
 
@@ -300,5 +351,70 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(!rules.connected());
+    }
+
+    #[tokio::test]
+    async fn daemon_desktop_event_subscription_acknowledges_and_streams_events() {
+        let (mut client, server) = tokio::io::duplex(64 * 1024);
+        let (requests, _receiver) = mpsc::channel(1);
+        let (desktop_events, _) = broadcast::channel(4);
+        let task = tokio::spawn(serve_connection_with_streams(
+            server,
+            requests,
+            WebsiteBridge::default(),
+            desktop_events.clone(),
+        ));
+        let request = Request {
+            version: PROTOCOL_VERSION,
+            id: 8,
+            command: Command::SubscribeDesktopEvents,
+        };
+        client
+            .write_all(&encode_request_frame(&request).unwrap())
+            .await
+            .unwrap();
+        let mut reader = tokio::io::BufReader::new(&mut client);
+        let ack = decode_reply_frame(&read_bounded_line(&mut reader).await.unwrap()).unwrap();
+        assert_eq!(ack.id, request.id);
+        assert!(matches!(
+            ack.data,
+            Some(ReplyData::DesktopEventSubscription)
+        ));
+
+        let window = Window {
+            id: WindowId::new("kde:session:42"),
+            app_id: Some("firefox".into()),
+            class: None,
+            instance: None,
+            desktop_app_id: None,
+            title: Some("Documentation".into()),
+            pid: Some(42),
+            workspace: Some("1".into()),
+            focused: true,
+            minimized: None,
+            floating: None,
+            scratchpad: false,
+            managed_hidden: false,
+            backend_tag: None,
+        };
+        desktop_events
+            .send(WindowEvent::Opened(window.clone()))
+            .unwrap();
+        let event: DesktopEventMessage =
+            serde_json::from_slice(&read_bounded_line(&mut reader).await.unwrap()).unwrap();
+        assert_eq!(
+            event,
+            DesktopEventMessage::Event {
+                event: Box::new(WindowEvent::Opened(window))
+            }
+        );
+
+        drop(reader);
+        drop(client);
+        tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .expect("watch server should notice the closed peer")
+            .unwrap()
+            .unwrap();
     }
 }

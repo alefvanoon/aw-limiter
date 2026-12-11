@@ -41,12 +41,12 @@ The repository implements i3/Sway IPC, generic X11 EWMH/ICCCM, Hyprland IPC, a K
 - `desktop/backends/mock.rs`: in-memory backend for enforcement tests; never selected by the real detector.
 - `enforcement/matcher.rs`: exact case-insensitive alias matching across app ID, desktop app ID, X11 class and instance; titles do not identify apps.
 - `enforcement/controller.rs`: independent manual, Focus, and budget reasons; Focus close-request tracking, idempotent reversible receipts, event reaction, reconciliation, and restoration.
-- `ipc/`: versioned newline-delimited JSON over a mode-0600 Unix socket. Request size and active client count are bounded; a file lock prevents concurrent daemons and stale sockets are only removed when no listener owns them.
+- `ipc/`: versioned newline-delimited JSON over a mode-0600 Unix socket. Request size and active client count are bounded; a file lock prevents concurrent daemons and stale sockets are only removed when no listener owns them. Daemon-backed desktop watches use a bounded broadcast stream with explicit lag reporting and disconnect cleanup.
 - `daemon.rs` owns the current policy and enforcement controller. The event loop handles CLI commands, dashboard writes, desktop events, and budget evaluations. It publishes snapshots for the dashboard's read endpoints.
-- `daemon/desktop_session.rs` forwards window events, retries disconnected sessions with capped backoff, and hands the event loop a subscribed backend with a fresh window snapshot.
+- `daemon/desktop_session.rs` forwards window events, retries disconnected sessions with capped backoff, and hands the event loop a subscribed backend with a fresh window snapshot. On reconnect, the daemon first recovers identifiable orphaned restrictions, then refreshes the snapshot and reapplies active policy.
 - `daemon/policy.rs` prepares dashboard rules, merges discovered app identities, and builds the application matcher and catalog view.
-- `daemon/budget_monitor.rs` queries ActivityWatch and sends an evaluation tagged with the revision of the rules it used. It has no access to the controller or desktop.
-- `cli.rs`: CLI parsing, direct desktop inspection, daemon commands, JSON output, and diagnostics.
+- `daemon/budget_monitor.rs` queries ActivityWatch and sends an evaluation tagged with the revision of the rules it used. It has no access to the controller or desktop. Existing budget blocks survive query failures and are reset only at startup or a local-day boundary, not on ordinary same-day policy edits.
+- `cli.rs`: CLI parsing, daemon-backed desktop inspection and event streaming, direct-backend fallback when no daemon is available, daemon commands, JSON output, and diagnostics.
 - `activitywatch.rs`: access to AW server info, bucket metadata, and the read-only usage query. It discovers this host's window and AFK watcher buckets and aggregates active durations by app without returning titles.
 - `dashboard.rs`: versioned local Focus/daily-limit policy, atomic policy persistence, app-profile, and daemon-status schemas plus app-key validation.
 - `dashboard_server.rs`: loopback-only Axum routes, embedded static assets, same-origin/session checks, body bounds, and bounded operations submitted to the daemon event loop.

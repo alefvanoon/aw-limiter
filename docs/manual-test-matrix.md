@@ -25,6 +25,14 @@ For each implemented desktop, verify: `desktop detect --json`, windows and focus
 | Browser policy helpers | Passed | Node tests cover profile normalization, manually added sites with empty history, subdomain usage totals, and minute-to-second conversion |
 | Dashboard against a live daemon | Passed (HTTP and visual) | i3 daemon served the page/assets; authenticated policy save, cross-origin rejection, Focus on/off via dashboard and CLI, AW health refresh, and unchanged AW settings were verified. Focus, Distractions, and Settings were visually reviewed in Firefox against an isolated daemon; the Focus view fit the captured desktop viewport without scrolling. |
 
+## Daemon-backed desktop CLI
+
+| Check | Status | Notes |
+|---|---|---|
+| Status and backend selection | Passed | An isolated daemon with temporary XDG config/state/runtime directories reported its selected i3 backend and capabilities; `desktop detect --json` returned the same healthy backend. |
+| Window snapshot and focus | Passed | `desktop windows --json` returned 10 windows and `desktop focused --json` returned a focused window through daemon IPC. Window titles were not retained in the test report. |
+| Event subscription and shutdown | Passed | `desktop watch` received i3 updates through the daemon event stream and stopped on client disconnect; `aw-limiter stop` shut down the isolated daemon cleanly. |
+
 ## Brave website enforcement
 
 | Check | Status | Notes |
@@ -32,7 +40,7 @@ For each implemented desktop, verify: `desktop detect --json`, windows and focus
 | MV3 extension manifest and service worker | Runtime smoke-tested with isolated Brave profile | Live Brave redirected `example.com` to aw-limiter's blocked page when Focus was enabled, released it on Focus off, and removed the restriction after daemon/native-host disconnect. This environment required `--no-sandbox --no-zygote` because ordinary Brave startup failed in the zygote; verify a normal sandboxed launch before release. |
 | Native Messaging host and per-user Brave registration | Temporary registration and handshake runtime-verified | `aw-limiter browser install EXTENSION_ID` wrote the host manifest under a temporary `XDG_CONFIG_HOME`; the extension connected to the isolated daemon and exchanged rule snapshots. The actual user profile was not modified. |
 | Focus website rules from dashboard to browser | Daemon-to-browser Focus path runtime smoke-tested | A temporary Focus site policy delivered through the daemon redirected Brave to the blocked page. Focus off and daemon disconnect both removed the rule. The dashboard save path is covered separately by HTTP tests; ActivityWatch website-usage budgets still need a live threshold test. |
-| ActivityWatch Brave site time and daily limit | Bucket discovery runtime-verified; usage and enforcement pending | The local ActivityWatch 0.14.3 server returned window, AFK, and one Brave web bucket through aw-limiter. Site usage aggregation still needs a live data query and real limit test. Only a local Brave bucket is selected; generic Chromium buckets are intentionally excluded. |
+| ActivityWatch Brave site time and daily limit | Bucket discovery and Rust website query runtime-verified; threshold enforcement pending | `ActivityWatchClient::website_usage` queried the local ActivityWatch 0.14.3 server using its local Brave, window, and AFK buckets and returned active site usage. Hostnames were omitted from the test output. The browser daily-limit threshold has not been exercised end to end. Only a local Brave bucket is selected; generic Chromium buckets are intentionally excluded. |
 
 ## ActivityWatch policy checks
 

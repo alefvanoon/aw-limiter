@@ -1,9 +1,18 @@
-use std::{collections::BTreeMap, fmt::Display, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    fmt::Display,
+    io,
+    os::fd::{AsRawFd, RawFd},
+    sync::Arc,
+};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
+use tokio::{
+    io::{Interest, unix::AsyncFd},
+    sync::mpsc,
+};
 use uuid::Uuid;
 use x11rb::{
     CURRENT_TIME, NONE,
@@ -55,6 +64,61 @@ struct Atoms {
 }
 
 const MAX_RESTRICTION_MARKER_BYTES: usize = 4096;
+
+struct X11EventFd(Arc<X11Connection>);
+
+impl AsRawFd for X11EventFd {
+    fn as_raw_fd(&self) -> RawFd {
+        self.0.connection.stream().as_raw_fd()
+    }
+}
+
+async fn io_or_closed<T, R, F>(
+    descriptor: &AsyncFd<T>,
+    sender: &mpsc::Sender<WindowEvent>,
+    mut operation: F,
+) -> Result<Option<R>>
+where
+    T: AsRawFd + Send + Sync,
+    R: Send,
+    F: FnMut(&T) -> io::Result<R> + Send,
+{
+    loop {
+        // x11rb may read unsolicited events while a synchronous snapshot waits
+        // for its replies. Such events are already in its internal queue, so
+        // inspect that queue before sleeping on the socket descriptor again.
+        if sender.is_closed() {
+            return Ok(None);
+        }
+        match operation(descriptor.get_ref()) {
+            Ok(value) => return Ok(Some(value)),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+            Err(error) => {
+                return Err(backend_error(
+                    "reading from the X11 event connection",
+                    error,
+                ));
+            }
+        }
+
+        let mut readiness = tokio::select! {
+            biased;
+            _ = sender.closed() => return Ok(None),
+            readiness = descriptor.readable() => readiness
+                .map_err(|error| backend_error("waiting for X11 event readiness", error))?,
+        };
+        match readiness.try_io(|inner| operation(inner.get_ref())) {
+            Ok(Ok(value)) => return Ok(Some(value)),
+            Ok(Err(error)) => {
+                return Err(backend_error(
+                    "reading from the X11 event connection",
+                    error,
+                ));
+            }
+            Err(_) => continue,
+        }
+    }
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct RestrictionMarker {
@@ -216,7 +280,11 @@ impl X11Connection {
         Capabilities {
             list_windows: self.supports(self.atoms.net_client_list),
             focused_window: self.supports(self.atoms.net_active_window),
-            window_events: self.supports(self.atoms.net_client_list),
+            window_events: window_events_supported(
+                &self.supported,
+                self.atoms.net_client_list,
+                self.atoms.net_active_window,
+            ),
             hide: false,
             // EWMH-compatible WMs implement the ICCCM WM_CHANGE_STATE request.
             minimize: wm_supports_icccm && self.supports(self.atoms.net_wm_allowed_actions),
@@ -490,7 +558,7 @@ impl X11Connection {
         ))
     }
 
-    fn subscribe_sync(self: Arc<Self>, sender: mpsc::Sender<WindowEvent>) -> Result<()> {
+    fn prepare_subscription(&self) -> Result<BTreeMap<WindowId, Window>> {
         self.connection
             .change_window_attributes(
                 self.root,
@@ -507,12 +575,17 @@ impl X11Connection {
             .flush()
             .map_err(|error| backend_error("flushing X11 event subscription", error))?;
 
-        let mut previous = self
+        let previous = self
             .list_windows()?
             .into_iter()
             .map(|window| (window.id.clone(), window))
             .collect::<BTreeMap<_, _>>();
-        for window in previous.values() {
+        self.watch_window_properties(&previous);
+        Ok(previous)
+    }
+
+    fn watch_window_properties(&self, windows: &BTreeMap<WindowId, Window>) {
+        for window in windows.values() {
             if let Ok(xid) = self.xid(&window.id) {
                 let _ = self.connection.change_window_attributes(
                     xid,
@@ -522,39 +595,59 @@ impl X11Connection {
             }
         }
         let _ = self.connection.flush();
+    }
+
+    async fn run_subscription(
+        self: Arc<Self>,
+        descriptor: AsyncFd<X11EventFd>,
+        sender: mpsc::Sender<WindowEvent>,
+        mut previous: BTreeMap<WindowId, Window>,
+    ) -> Result<()> {
         loop {
-            let event = match self.connection.wait_for_event() {
-                Ok(event) => event,
-                Err(error) => {
-                    let _ = sender.blocking_send(WindowEvent::BackendDisconnected);
-                    return Err(backend_error("waiting for X11 events", error));
+            let event = io_or_closed(&descriptor, &sender, |descriptor| {
+                match descriptor.0.connection.poll_for_event() {
+                    Ok(Some(event)) => Ok(event),
+                    Ok(None) => Err(io::Error::from(io::ErrorKind::WouldBlock)),
+                    Err(error) => Err(io::Error::other(error)),
                 }
+            })
+            .await?;
+            let Some(event) = event else {
+                return Ok(());
             };
             if !self.relevant_event(&event) {
                 continue;
             }
-            let current = match self.list_windows() {
-                Ok(windows) => windows
-                    .into_iter()
-                    .map(|window| (window.id.clone(), window))
-                    .collect::<BTreeMap<_, _>>(),
-                Err(error) => {
-                    let _ = sender.blocking_send(WindowEvent::BackendDisconnected);
-                    return Err(error);
+
+            let connection = self.clone();
+            let windows = tokio::select! {
+                biased;
+                _ = sender.closed() => return Ok(()),
+                result = tokio::task::spawn_blocking(move || connection.list_windows()) => {
+                    match result {
+                        Ok(Ok(windows)) => windows,
+                        Ok(Err(error)) => {
+                            let _ = sender.send(WindowEvent::BackendDisconnected).await;
+                            return Err(error);
+                        }
+                        Err(error) => {
+                            let _ = sender
+                                .send(WindowEvent::BackendDisconnected)
+                                .await;
+                            return Err(Error::Backend(format!(
+                                "X11 event snapshot task failed: {error}"
+                            )));
+                        }
+                    }
                 }
             };
-            self.emit_changes(&sender, &previous, &current)?;
+            let current = windows
+                .into_iter()
+                .map(|window| (window.id.clone(), window))
+                .collect::<BTreeMap<_, _>>();
+            self.emit_changes(&sender, &previous, &current).await?;
             previous = current;
-            for window in previous.values() {
-                if let Ok(xid) = self.xid(&window.id) {
-                    let _ = self.connection.change_window_attributes(
-                        xid,
-                        &x11rb::protocol::xproto::ChangeWindowAttributesAux::new()
-                            .event_mask(EventMask::PROPERTY_CHANGE),
-                    );
-                }
-            }
-            let _ = self.connection.flush();
+            self.watch_window_properties(&previous);
         }
     }
 
@@ -586,7 +679,7 @@ impl X11Connection {
         }
     }
 
-    fn emit_changes(
+    async fn emit_changes(
         &self,
         sender: &mpsc::Sender<WindowEvent>,
         previous: &BTreeMap<WindowId, Window>,
@@ -594,13 +687,15 @@ impl X11Connection {
     ) -> Result<()> {
         for id in previous.keys().filter(|id| !current.contains_key(*id)) {
             sender
-                .blocking_send(WindowEvent::Closed(id.clone()))
+                .send(WindowEvent::Closed(id.clone()))
+                .await
                 .map_err(|_| Error::Backend("X11 event subscriber closed".into()))?;
         }
         for (id, window) in current {
             match previous.get(id) {
                 None => sender
-                    .blocking_send(WindowEvent::Opened(window.clone()))
+                    .send(WindowEvent::Opened(window.clone()))
+                    .await
                     .map_err(|_| Error::Backend("X11 event subscriber closed".into()))?,
                 Some(old) => {
                     let mut old_without_focus = old.clone();
@@ -609,7 +704,8 @@ impl X11Connection {
                     new_without_focus.focused = false;
                     if old_without_focus != new_without_focus {
                         sender
-                            .blocking_send(WindowEvent::Updated(window.clone()))
+                            .send(WindowEvent::Updated(window.clone()))
+                            .await
                             .map_err(|_| Error::Backend("X11 event subscriber closed".into()))?;
                     }
                 }
@@ -619,7 +715,8 @@ impl X11Connection {
         let new_focus = current.values().find(|window| window.focused);
         if old_focus.map(|window| &window.id) != new_focus.map(|window| &window.id) {
             sender
-                .blocking_send(WindowEvent::FocusChanged(new_focus.cloned()))
+                .send(WindowEvent::FocusChanged(new_focus.cloned()))
+                .await
                 .map_err(|_| Error::Backend("X11 event subscriber closed".into()))?;
         }
         Ok(())
@@ -679,7 +776,7 @@ impl DesktopBackend for X11Backend {
     async fn subscribe(&self) -> Result<WindowEventStream> {
         if !self.capabilities().window_events {
             return Err(Error::UnsupportedOperation(
-                "window events require EWMH _NET_CLIENT_LIST support".into(),
+                "window events require EWMH _NET_CLIENT_LIST and _NET_ACTIVE_WINDOW support".into(),
             ));
         }
         let (sender, receiver) = mpsc::channel(EVENT_QUEUE_CAPACITY);
@@ -690,9 +787,31 @@ impl DesktopBackend for X11Backend {
         })
         .await
         .map_err(|error| Error::Backend(format!("X11 event connection task failed: {error}")))??;
+
+        // SAFETY: x11rb's Unix DefaultStream sets this descriptor nonblocking;
+        // X11EventFd retains the connection and its descriptor stays stable for
+        // the connection's lifetime. poll_for_event is nonblocking as well.
+        let descriptor = unsafe {
+            AsyncFd::register_with_interest(
+                X11EventFd(event_connection.clone()),
+                Interest::READABLE,
+            )
+        }
+        .map_err(|error| backend_error("registering the X11 event connection", error))?;
+        let connection_for_setup = event_connection.clone();
+        let previous =
+            tokio::task::spawn_blocking(move || connection_for_setup.prepare_subscription())
+                .await
+                .map_err(|error| {
+                    Error::Backend(format!("X11 event setup task failed: {error}"))
+                })??;
+
         let connection_for_task = event_connection.clone();
-        tokio::task::spawn_blocking(move || {
-            if let Err(error) = connection_for_task.subscribe_sync(sender) {
+        tokio::spawn(async move {
+            if let Err(error) = connection_for_task
+                .run_subscription(descriptor, sender, previous)
+                .await
+            {
                 tracing::debug!(%error, "X11 event subscription ended");
             }
         });
@@ -995,6 +1114,10 @@ fn parse_window_id(prefix: &str, id: &WindowId) -> Result<XWindow> {
         .ok_or_else(|| Error::InvalidWindowId(id.to_string()))
 }
 
+fn window_events_supported(supported: &[Atom], client_list: Atom, active_window: Atom) -> bool {
+    supported.contains(&client_list) && supported.contains(&active_window)
+}
+
 fn backend_error(context: &str, error: impl Display) -> Error {
     Error::Backend(format!("{context}: {error}"))
 }
@@ -1002,6 +1125,7 @@ fn backend_error(context: &str, error: impl Display) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{os::unix::net::UnixStream, time::Duration};
 
     fn test_window() -> Window {
         Window {
@@ -1036,6 +1160,66 @@ mod tests {
         assert!(parse_window_id("x11:session:", &WindowId::new("i3:session:42")).is_err());
         assert!(parse_window_id("x11:session:", &WindowId::new("x11:session:xyz")).is_err());
         assert!(parse_window_id("x11:other-session:", &WindowId::new("x11:session:42")).is_err());
+    }
+
+    #[test]
+    fn window_events_require_both_client_list_and_active_window_support() {
+        let client_list = 1;
+        let active_window = 2;
+
+        assert!(!window_events_supported(
+            &[client_list],
+            client_list,
+            active_window,
+        ));
+        assert!(!window_events_supported(
+            &[active_window],
+            client_list,
+            active_window,
+        ));
+        assert!(window_events_supported(
+            &[client_list, active_window],
+            client_list,
+            active_window,
+        ));
+    }
+
+    #[tokio::test]
+    async fn idle_event_wait_returns_when_receiver_is_dropped() {
+        let (stream, _peer) = UnixStream::pair().unwrap();
+        stream.set_nonblocking(true).unwrap();
+        // SAFETY: the AsyncFd owns the UnixStream, which keeps its descriptor open and stable.
+        // SAFETY: this test stream is explicitly nonblocking and remains owned
+        // by AsyncFd for the full lifetime of the registration.
+        let descriptor =
+            unsafe { AsyncFd::register_with_interest(stream, Interest::READABLE) }.unwrap();
+        let (sender, receiver) = mpsc::channel(1);
+        let (waiting_tx, waiting_rx) = tokio::sync::oneshot::channel();
+        let waiter = tokio::spawn(async move {
+            let wait = io_or_closed(&descriptor, &sender, |_| -> io::Result<()> {
+                Err(io::Error::from(io::ErrorKind::WouldBlock))
+            });
+            tokio::pin!(wait);
+            tokio::select! {
+                biased;
+                result = &mut wait => result,
+                _ = async {
+                    tokio::task::yield_now().await;
+                    let _ = waiting_tx.send(());
+                    std::future::pending::<()>().await;
+                } => unreachable!("the readiness test signal only coordinates the test"),
+            }
+        });
+        waiting_rx.await.unwrap();
+        drop(receiver);
+
+        let result = tokio::time::timeout(Duration::from_secs(1), waiter)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+
+        assert!(result.is_none());
     }
 
     #[test]

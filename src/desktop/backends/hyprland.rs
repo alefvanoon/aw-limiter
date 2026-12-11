@@ -598,16 +598,15 @@ impl DesktopBackend for HyprlandBackend {
             return Ok(0);
         }
 
-        let mut remaining = HashMap::new();
+        // A successful snapshot can prove that a saved receipt belongs to a
+        // different window or that the user moved the window. An absent
+        // address is inconclusive, so keep its receipt for the next recovery.
+        let latest_windows = self.load_windows().await?;
+        let mut plan = plan_orphan_recovery(&saved, &self.instance_signature, &latest_windows);
         let mut restored = 0;
         let mut first_error = None;
-        for record in saved.values() {
-            let latest_windows = self.load_windows().await?;
-            let Some(original_workspace) =
-                recovery_target(record, &self.instance_signature, &latest_windows)
-            else {
-                continue;
-            };
+        for (record, original_workspace) in plan.restore {
+            let address = record.address.clone();
             match self
                 .dispatch(&move_to_workspace_command(
                     &original_workspace,
@@ -617,15 +616,15 @@ impl DesktopBackend for HyprlandBackend {
             {
                 Ok(()) => restored += 1,
                 Err(error) => {
-                    tracing::warn!(address = %record.address, %error, "could not restore orphaned Hyprland window");
-                    remaining.insert(record.address.clone(), record.clone());
+                    tracing::warn!(address = %address, %error, "could not restore orphaned Hyprland window");
+                    plan.retain.insert(address, record.clone());
                     first_error.get_or_insert(error);
                 }
             }
         }
 
         let mut current = self.orphan_records.lock().await;
-        *current = remaining;
+        *current = plan.retain;
         persist_orphan_records(&self.state_path, &self.instance_signature, &current).await?;
         if let Some(error) = first_error {
             return Err(error);
@@ -1338,15 +1337,48 @@ fn validate_identity(identity: &PersistedIdentity) -> Result<()> {
     Ok(())
 }
 
-fn recovery_target(
+#[derive(Debug, Eq, PartialEq)]
+enum RecoveryDecision {
+    RetryLater,
+    Forget,
+    Restore(String),
+}
+
+#[derive(Default)]
+struct OrphanRecoveryPlan {
+    restore: Vec<(OrphanRestriction, String)>,
+    retain: HashMap<String, OrphanRestriction>,
+}
+
+fn plan_orphan_recovery(
+    records: &HashMap<String, OrphanRestriction>,
+    instance_signature: &str,
+    windows: &[Window],
+) -> OrphanRecoveryPlan {
+    let mut plan = OrphanRecoveryPlan::default();
+    for (address, record) in records {
+        match recovery_decision(record, instance_signature, windows) {
+            RecoveryDecision::RetryLater => {
+                plan.retain.insert(address.clone(), record.clone());
+            }
+            RecoveryDecision::Forget => {}
+            RecoveryDecision::Restore(workspace) => {
+                plan.restore.push((record.clone(), workspace));
+            }
+        }
+    }
+    plan
+}
+
+fn recovery_decision(
     record: &OrphanRestriction,
     instance_signature: &str,
     windows: &[Window],
-) -> Option<String> {
+) -> RecoveryDecision {
     if validate_persisted_restriction(record, instance_signature).is_err() {
-        return None;
+        return RecoveryDecision::Forget;
     }
-    let current = windows.iter().find(|window| {
+    let Some(current) = windows.iter().find(|window| {
         window.id.as_str().starts_with("hyprland:")
             && window
                 .id
@@ -1356,13 +1388,15 @@ fn recovery_target(
                 .and_then(normalize_address)
                 .as_deref()
                 == Some(record.address.as_str())
-    })?;
+    }) else {
+        return RecoveryDecision::RetryLater;
+    };
     if current.workspace.as_deref() != Some(record.special_workspace.as_str())
         || !record.identity.matches(current)
     {
-        return None;
+        return RecoveryDecision::Forget;
     }
-    Some(record.original_workspace.clone())
+    RecoveryDecision::Restore(record.original_workspace.clone())
 }
 
 fn ensure_secure_state_directory(directory: &Path) -> Result<()> {
@@ -1563,11 +1597,22 @@ mod tests {
     fn matching_orphan_restores_only_to_its_recorded_workspace() {
         let current = orphan_test_window("0xabc", "special:aw-limiter-old", "firefox");
         let saved = orphan_test_receipt(&current, "instance", "special:aw-limiter-old", "2");
+        let records = HashMap::from([(saved.address.clone(), saved.clone())]);
+        let plan = plan_orphan_recovery(&records, "instance", std::slice::from_ref(&current));
 
-        assert_eq!(
-            recovery_target(&saved, "instance", std::slice::from_ref(&current)),
-            Some("2".into())
-        );
+        assert_eq!(plan.restore, vec![(saved, "2".into())]);
+        assert!(plan.retain.is_empty());
+    }
+
+    #[test]
+    fn orphan_absent_from_successful_snapshot_is_retained_for_later_recovery() {
+        let hidden = orphan_test_window("0xabc", "special:aw-limiter-old", "firefox");
+        let saved = orphan_test_receipt(&hidden, "instance", "special:aw-limiter-old", "2");
+        let records = HashMap::from([(saved.address.clone(), saved.clone())]);
+        let plan = plan_orphan_recovery(&records, "instance", &[]);
+
+        assert!(plan.restore.is_empty());
+        assert_eq!(plan.retain.get("0xabc"), Some(&saved));
     }
 
     #[test]
@@ -1575,16 +1620,22 @@ mod tests {
         let expected = orphan_test_window("0xabc", "2", "firefox");
         let current = orphan_test_window("0xabc", "special:aw-limiter-old", "another-app");
         let saved = orphan_test_receipt(&expected, "instance", "special:aw-limiter-old", "2");
+        let records = HashMap::from([(saved.address.clone(), saved)]);
+        let plan = plan_orphan_recovery(&records, "instance", &[current]);
 
-        assert_eq!(recovery_target(&saved, "instance", &[current]), None);
+        assert!(plan.restore.is_empty());
+        assert!(plan.retain.is_empty());
     }
 
     #[test]
     fn orphan_moved_by_user_is_never_restored_to_the_old_workspace() {
         let current = orphan_test_window("0xabc", "3", "firefox");
         let saved = orphan_test_receipt(&current, "instance", "special:aw-limiter-old", "2");
+        let records = HashMap::from([(saved.address.clone(), saved)]);
+        let plan = plan_orphan_recovery(&records, "instance", &[current]);
 
-        assert_eq!(recovery_target(&saved, "instance", &[current]), None);
+        assert!(plan.restore.is_empty());
+        assert!(plan.retain.is_empty());
     }
 
     #[test]

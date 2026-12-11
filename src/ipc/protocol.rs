@@ -1,5 +1,8 @@
 use crate::{
-    desktop::capabilities::Capabilities,
+    desktop::{
+        capabilities::Capabilities,
+        model::{Window, WindowEvent},
+    },
     error::{Error, Result},
 };
 use serde::{Deserialize, Serialize};
@@ -41,6 +44,9 @@ pub enum Command {
     PolicyStatus,
     DashboardUrl,
     Status,
+    DesktopWindows,
+    DesktopFocused,
+    SubscribeDesktopEvents,
     SubscribeWebsiteRules,
     Stop,
 }
@@ -199,7 +205,23 @@ pub enum ReplyData {
         capabilities: Capabilities,
         blocked: Vec<String>,
     },
+    DesktopWindows {
+        windows: Vec<Window>,
+    },
+    DesktopFocused {
+        window: Option<Window>,
+    },
+    DesktopEventSubscription,
     Stopping,
+}
+
+/// A framed event delivered after the daemon acknowledges a desktop watch
+/// subscription. `Lagged` makes bounded broadcast backpressure visible.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum DesktopEventMessage {
+    Event { event: Box<WindowEvent> },
+    Lagged { skipped: u64 },
 }
 
 pub fn encode_request_frame(request: &Request) -> Result<Vec<u8>> {
@@ -285,6 +307,9 @@ fn validate_command(command: &Command) -> Result<()> {
         Command::Blocked
         | Command::PolicyStatus
         | Command::DashboardUrl
+        | Command::DesktopWindows
+        | Command::DesktopFocused
+        | Command::SubscribeDesktopEvents
         | Command::SetFocus { .. }
         | Command::Status
         | Command::SubscribeWebsiteRules

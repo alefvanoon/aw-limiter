@@ -1,7 +1,15 @@
-use std::{collections::HashMap, env, fs, path::PathBuf, str::FromStr};
+use std::{
+    collections::HashMap, env, fs, os::unix::net::UnixStream as StdUnixStream, path::PathBuf,
+    str::FromStr, time::Duration,
+};
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
+use tokio::{
+    io::{AsyncWriteExt, BufReader},
+    net::UnixStream,
+    time::timeout,
+};
 use tracing_subscriber::EnvFilter;
 
 use crate::{
@@ -17,9 +25,15 @@ use crate::{
     error::{Error, Result},
     ipc::{
         client,
-        protocol::{Command as IpcCommand, ReplyData},
+        protocol::{
+            Command as IpcCommand, DesktopEventMessage, PROTOCOL_VERSION, Reply, ReplyData,
+            Request, decode_reply_frame, encode_request_frame, read_bounded_line,
+        },
+        server::socket_path,
     },
 };
+
+const DESKTOP_WATCH_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Parser)]
 #[command(
@@ -178,6 +192,7 @@ struct DetectionReport {
     kind: BackendKind,
     protocol: String,
     capabilities: Capabilities,
+    healthy: bool,
 }
 
 #[derive(Serialize)]
@@ -414,29 +429,63 @@ fn print_aw_status(status: &ActivityWatchStatus) {
 async fn run_desktop(command: DesktopCommand) -> Result<()> {
     match command {
         DesktopCommand::Detect(args) => {
-            let requested = match args.backend {
-                Some(backend) => BackendKind::from_str(&backend)?,
-                None => BackendKind::Auto,
-            };
-            let (kind, backend) = detect_backend(DetectionOptions::current(requested)).await?;
-            backend.health_check().await?;
-            let report = DetectionReport {
-                backend: backend.name().to_owned(),
-                kind,
-                protocol: protocol_for(kind).into(),
-                capabilities: backend.capabilities(),
+            let requested = args
+                .backend
+                .as_deref()
+                .map(BackendKind::from_str)
+                .transpose()?;
+            let report = match client::send(IpcCommand::Status).await {
+                Ok(reply) => {
+                    let daemon_report = detection_report_from_daemon(reply)?;
+                    if should_probe_explicit_backend(requested, daemon_report.kind) {
+                        let requested = requested.unwrap_or(BackendKind::Auto);
+                        detection_report_from_backend(
+                            detect_backend(DetectionOptions::current(requested)).await?,
+                        )
+                        .await?
+                    } else {
+                        daemon_report
+                    }
+                }
+                Err(error) if can_fallback_to_direct_backend(&error) => {
+                    detection_report_from_backend(
+                        detect_backend(DetectionOptions::current(
+                            requested.unwrap_or(BackendKind::Auto),
+                        ))
+                        .await?,
+                    )
+                    .await?
+                }
+                Err(error) => return Err(error),
             };
             if args.json {
                 print_json(&report)?;
             } else {
                 println!("Backend: {} ({})", report.backend, report.protocol);
+                println!(
+                    "Health: {}",
+                    if report.healthy {
+                        "healthy"
+                    } else {
+                        "unhealthy"
+                    }
+                );
                 print_capabilities(report.capabilities);
             }
             Ok(())
         }
         DesktopCommand::Windows(args) => {
-            let (_, backend) = connect_configured_backend().await?;
-            let windows = backend.list_windows().await?;
+            let windows = match client::send(IpcCommand::DesktopWindows).await {
+                Ok(reply) => match reply.data {
+                    Some(ReplyData::DesktopWindows { windows }) => windows,
+                    _ => return Err(unexpected_desktop_response("window list")),
+                },
+                Err(error) if can_fallback_to_direct_backend(&error) => {
+                    let (_, backend) = connect_configured_backend().await?;
+                    backend.list_windows().await?
+                }
+                Err(error) => return Err(error),
+            };
             if args.json {
                 print_json(&windows)?;
             } else if windows.is_empty() {
@@ -449,8 +498,17 @@ async fn run_desktop(command: DesktopCommand) -> Result<()> {
             Ok(())
         }
         DesktopCommand::Focused(args) => {
-            let (_, backend) = connect_configured_backend().await?;
-            let window = backend.focused_window().await?;
+            let window = match client::send(IpcCommand::DesktopFocused).await {
+                Ok(reply) => match reply.data {
+                    Some(ReplyData::DesktopFocused { window }) => window,
+                    _ => return Err(unexpected_desktop_response("focused window")),
+                },
+                Err(error) if can_fallback_to_direct_backend(&error) => {
+                    let (_, backend) = connect_configured_backend().await?;
+                    backend.focused_window().await?
+                }
+                Err(error) => return Err(error),
+            };
             if args.json {
                 print_json(&window)?;
             } else if let Some(window) = window {
@@ -460,26 +518,11 @@ async fn run_desktop(command: DesktopCommand) -> Result<()> {
             }
             Ok(())
         }
-        DesktopCommand::Watch => {
-            let (_, backend) = connect_configured_backend().await?;
-            let mut events = backend.subscribe().await?;
-            println!(
-                "Watching {} window events; press Ctrl-C to stop.",
-                backend.name()
-            );
-            loop {
-                tokio::select! {
-                    event = events.recv() => match event {
-                        Some(event) => println!("{}", serde_json::to_string(&event)?),
-                        None => return Err(Error::BackendUnavailable("desktop event stream closed".into())),
-                    },
-                    signal = tokio::signal::ctrl_c() => {
-                        signal.map_err(|error| Error::Backend(format!("failed to listen for Ctrl-C: {error}")))?;
-                        return Ok(());
-                    }
-                }
-            }
-        }
+        DesktopCommand::Watch => match connect_daemon_event_stream().await {
+            Ok(mut reader) => watch_daemon_events(&mut reader).await,
+            Err(error) if can_fallback_to_direct_backend(&error) => watch_direct_backend().await,
+            Err(error) => Err(error),
+        },
         DesktopCommand::Block { app } => {
             show_action_result(client::send(IpcCommand::Block { app }).await?, "restricted")
         }
@@ -514,6 +557,166 @@ async fn connect_configured_backend() -> Result<(BackendKind, Box<dyn DesktopBac
     let selected = detect_backend(DetectionOptions::current(BackendKind::Auto)).await?;
     selected.1.health_check().await?;
     Ok(selected)
+}
+
+async fn detection_report_from_backend(
+    (kind, backend): (BackendKind, Box<dyn DesktopBackend>),
+) -> Result<DetectionReport> {
+    backend.health_check().await?;
+    Ok(DetectionReport {
+        backend: backend.name().to_owned(),
+        kind,
+        protocol: protocol_for(kind).into(),
+        capabilities: backend.capabilities(),
+        healthy: true,
+    })
+}
+
+fn detection_report_from_daemon(reply: Reply) -> Result<DetectionReport> {
+    let Some(ReplyData::Status {
+        backend,
+        healthy,
+        capabilities,
+        ..
+    }) = reply.data
+    else {
+        return Err(unexpected_desktop_response("daemon desktop status"));
+    };
+    let kind = backend_kind_from_name(&backend)?;
+    Ok(DetectionReport {
+        backend,
+        kind,
+        protocol: protocol_for(kind).into(),
+        capabilities,
+        healthy,
+    })
+}
+
+fn backend_kind_from_name(name: &str) -> Result<BackendKind> {
+    let kind = if name.starts_with("KDE Plasma") {
+        BackendKind::Kde
+    } else {
+        BackendKind::from_str(name)?
+    };
+    if kind == BackendKind::Auto {
+        return Err(Error::Protocol(
+            "daemon status did not include a selected desktop backend".into(),
+        ));
+    }
+    Ok(kind)
+}
+
+fn should_probe_explicit_backend(requested: Option<BackendKind>, daemon_kind: BackendKind) -> bool {
+    requested.is_some_and(|kind| kind != BackendKind::Auto && kind != daemon_kind)
+}
+
+fn unexpected_desktop_response(context: &str) -> Error {
+    Error::Protocol(format!("daemon returned an unexpected {context} response"))
+}
+
+fn can_fallback_to_direct_backend(error: &Error) -> bool {
+    let Error::DaemonUnavailable(path) = error else {
+        return false;
+    };
+    // A failed IPC request can also mean a transient socket problem. Probe the
+    // control socket before starting a second backend: a live daemon owns the
+    // KWin D-Bus bridge and must remain the sole backend connection.
+    StdUnixStream::connect(path).is_err()
+}
+
+async fn connect_daemon_event_stream() -> Result<tokio::io::BufReader<UnixStream>> {
+    let path = socket_path();
+    connect_daemon_event_stream_at(&path).await
+}
+
+async fn connect_daemon_event_stream_at(
+    path: &std::path::Path,
+) -> Result<tokio::io::BufReader<UnixStream>> {
+    let mut stream = timeout(DESKTOP_WATCH_TIMEOUT, UnixStream::connect(path))
+        .await
+        .map_err(|_| Error::DaemonUnavailable(path.to_path_buf()))?
+        .map_err(|_| Error::DaemonUnavailable(path.to_path_buf()))?;
+    let request_id = 1;
+    let frame = encode_request_frame(&Request {
+        version: PROTOCOL_VERSION,
+        id: request_id,
+        command: IpcCommand::SubscribeDesktopEvents,
+    })?;
+    stream.write_all(&frame).await?;
+    stream.flush().await?;
+
+    let mut reader = BufReader::new(stream);
+    let response = timeout(DESKTOP_WATCH_TIMEOUT, read_bounded_line(&mut reader))
+        .await
+        .map_err(|_| Error::Protocol("daemon did not acknowledge desktop event watch".into()))??;
+    let reply = decode_reply_frame(&response)?;
+    client::validate_reply_id(&reply, request_id)?;
+    if !reply.ok {
+        let message = reply
+            .error
+            .unwrap_or_else(|| "daemon rejected desktop event watch".into());
+        return Err(match reply.error_code {
+            Some(code) => code.into_error(message),
+            None => Error::Remote(message),
+        });
+    }
+    if !matches!(reply.data, Some(ReplyData::DesktopEventSubscription)) {
+        return Err(unexpected_desktop_response("desktop event subscription"));
+    }
+    Ok(reader)
+}
+
+async fn watch_daemon_events(reader: &mut tokio::io::BufReader<UnixStream>) -> Result<()> {
+    println!("Watching daemon desktop events; press Ctrl-C to stop.");
+    let ctrl_c = tokio::signal::ctrl_c();
+    tokio::pin!(ctrl_c);
+    loop {
+        tokio::select! {
+            frame = read_bounded_line(reader) => {
+                let frame = match frame {
+                    Ok(frame) => frame,
+                    Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
+                        return Err(Error::BackendUnavailable("daemon desktop event stream closed".into()));
+                    }
+                    Err(error) => return Err(error),
+                };
+                let message: DesktopEventMessage = serde_json::from_slice(&frame)?;
+                match message {
+                    DesktopEventMessage::Event { event } => {
+                        println!("{}", serde_json::to_string(&event)?);
+                    }
+                    DesktopEventMessage::Lagged { skipped } => {
+                        eprintln!("Warning: skipped {skipped} desktop event(s) while the client was behind.");
+                    }
+                }
+            }
+            signal = &mut ctrl_c => {
+                signal.map_err(|error| Error::Backend(format!("failed to listen for Ctrl-C: {error}")))?;
+                return Ok(());
+            }
+        }
+    }
+}
+
+async fn watch_direct_backend() -> Result<()> {
+    let (_, backend) = connect_configured_backend().await?;
+    let mut events = backend.subscribe().await?;
+    println!(
+        "Watching {} window events; press Ctrl-C to stop.",
+        backend.name()
+    );
+    loop {
+        tokio::select! {
+            event = events.recv() => match event {
+                Some(event) => println!("{}", serde_json::to_string(&event)?),
+                None => return Err(Error::BackendUnavailable("desktop event stream closed".into())),
+            },
+            signal = tokio::signal::ctrl_c() => {
+                signal.map_err(|error| Error::Backend(format!("failed to listen for Ctrl-C: {error}")))?;
+                return Ok(());
+            }
+        }
+    }
 }
 
 async fn show_status(json: bool) -> Result<()> {
@@ -903,6 +1106,7 @@ fn print_json(value: &impl Serialize) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::{io::AsyncWriteExt, net::UnixListener};
 
     #[test]
     fn daemon_backend_defaults_to_automatic_detection() {
@@ -913,5 +1117,98 @@ mod tests {
         };
 
         assert_eq!(args.backend, BackendKind::Auto.as_str());
+    }
+
+    #[test]
+    fn desktop_detection_uses_the_running_daemons_kde_backend() {
+        let reply = Reply::success(
+            1,
+            ReplyData::Status {
+                backend: "KDE Plasma 6 (KWin script bridge)".into(),
+                healthy: true,
+                capabilities: Capabilities {
+                    list_windows: true,
+                    focused_window: true,
+                    window_events: true,
+                    hide: false,
+                    minimize: true,
+                    restore: true,
+                    close: true,
+                },
+                blocked: vec![],
+            },
+        );
+
+        let report = detection_report_from_daemon(reply).unwrap();
+
+        assert_eq!(report.kind, BackendKind::Kde);
+        assert_eq!(report.backend, "KDE Plasma 6 (KWin script bridge)");
+        assert!(report.healthy);
+        assert!(report.capabilities.window_events);
+    }
+
+    #[test]
+    fn explicit_desktop_detection_only_uses_the_daemon_when_it_matches() {
+        assert!(!should_probe_explicit_backend(None, BackendKind::Kde));
+        assert!(!should_probe_explicit_backend(
+            Some(BackendKind::Auto),
+            BackendKind::Kde
+        ));
+        assert!(!should_probe_explicit_backend(
+            Some(BackendKind::Kde),
+            BackendKind::Kde
+        ));
+        assert!(should_probe_explicit_backend(
+            Some(BackendKind::X11),
+            BackendKind::Kde
+        ));
+    }
+
+    #[test]
+    fn direct_backend_fallback_is_disabled_while_the_daemon_socket_is_live() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("control.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+
+        assert!(!can_fallback_to_direct_backend(&Error::DaemonUnavailable(
+            path
+        )));
+    }
+
+    #[test]
+    fn direct_backend_fallback_is_allowed_when_the_daemon_socket_is_absent() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("control.sock");
+
+        assert!(can_fallback_to_direct_backend(&Error::DaemonUnavailable(
+            path
+        )));
+    }
+
+    #[tokio::test]
+    async fn watch_on_legacy_daemon_explains_that_restart_is_required() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("control.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let _request = read_bounded_line(&mut reader).await.unwrap();
+            drop(reader);
+            stream
+                .write_all(br#"{"version":1,"id":0,"ok":false,"error":"unknown command"}"#)
+                .await
+                .unwrap();
+            stream.write_all(b"\n").await.unwrap();
+        });
+
+        let error = connect_daemon_event_stream_at(&path)
+            .await
+            .expect_err("an old daemon cannot decode desktop event watch");
+        assert!(
+            matches!(&error, Error::Protocol(message) if message.contains("restart it with the installed aw-limiter version")),
+            "got {error}"
+        );
+        server.await.unwrap();
     }
 }

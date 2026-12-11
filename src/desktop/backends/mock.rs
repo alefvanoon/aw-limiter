@@ -1,6 +1,9 @@
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use async_trait::async_trait;
@@ -27,6 +30,8 @@ pub struct MockBackend {
     restriction_failures: Arc<Mutex<usize>>,
     restoration_failures: Arc<Mutex<usize>>,
     close_requests: Arc<Mutex<Vec<WindowId>>>,
+    recovery_calls: Arc<AtomicUsize>,
+    recovery_result: Arc<Mutex<usize>>,
 }
 
 impl MockBackend {
@@ -51,6 +56,8 @@ impl MockBackend {
             restriction_failures: Arc::new(Mutex::new(0)),
             restoration_failures: Arc::new(Mutex::new(0)),
             close_requests: Arc::new(Mutex::new(Vec::new())),
+            recovery_calls: Arc::new(AtomicUsize::new(0)),
+            recovery_result: Arc::new(Mutex::new(0)),
         }
     }
 
@@ -83,6 +90,16 @@ impl MockBackend {
             .lock()
             .map(|requests| requests.clone())
             .unwrap_or_default()
+    }
+
+    pub fn set_recovery_result(&self, recovered: usize) {
+        if let Ok(mut result) = self.recovery_result.lock() {
+            *result = recovered;
+        }
+    }
+
+    pub fn recovery_calls(&self) -> usize {
+        self.recovery_calls.load(Ordering::Relaxed)
     }
 
     pub fn replace_windows(&self, windows: Vec<Window>) {
@@ -286,7 +303,11 @@ impl DesktopBackend for MockBackend {
     }
 
     async fn recover_orphaned_restrictions(&self) -> Result<usize> {
-        Ok(0)
+        self.recovery_calls.fetch_add(1, Ordering::Relaxed);
+        Ok(*self
+            .recovery_result
+            .lock()
+            .map_err(|_| Error::Backend("mock recovery state poisoned".into()))?)
     }
 }
 

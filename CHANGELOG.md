@@ -15,6 +15,13 @@ All notable changes to aw-limiter are documented here. This project follows [Kee
 
 ### Fixed
 
+- Daily-budget monitor resets no longer clear active restrictions on every same-day rule edit, and known blocks remain enforced when ActivityWatch is unavailable.
+- Daemon-backed desktop inspection and event watching now use the daemon's selected backend, avoiding a second desktop bridge connection; event subscriptions are bounded and close cleanly with the CLI client.
+- The CLI explains when an older running daemon must be restarted before it can handle newer desktop inspection or event-watch commands.
+- X11 event listeners now wait on the X socket without an uncancellable blocking thread, and report event support only when the required EWMH properties exist.
+- Hyprland recovery retains a restricted-window receipt when a snapshot temporarily omits that window, while dropping receipts for changed identities or user-moved windows.
+- After a desktop reconnect, the daemon recovers only positively identified owned restrictions and refreshes the window snapshot before reapplying active policy.
+- Chromium Native Messaging frames use the browser protocol's native-endian length prefix.
 - ActivityWatch rejects remote cleartext HTTP and no longer follows redirects with bearer credentials.
 - Persisted timer totals reject malformed dates and negative durations; timer state no longer falls back to a relative path.
 - Repeated short compositor disconnects increase retry delay instead of retrying at a permanent one-second interval.

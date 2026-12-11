@@ -131,7 +131,7 @@ async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> io::Result<Option<V
             error
         }
     })?;
-    let length = u32::from_le_bytes(length) as usize;
+    let length = u32::from_ne_bytes(length) as usize;
     if length == 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -156,7 +156,7 @@ async fn write_frame<W: AsyncWriteExt + Unpin>(writer: &mut W, payload: &[u8]) -
         ));
     }
     writer
-        .write_all(&(payload.len() as u32).to_le_bytes())
+        .write_all(&(payload.len() as u32).to_ne_bytes())
         .await?;
     writer.write_all(payload).await?;
     writer.flush().await?;
@@ -179,16 +179,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn native_frames_use_little_endian_byte_lengths() {
+    async fn native_frames_use_native_byte_lengths() {
         let (mut writer, mut reader) = tokio::io::duplex(16);
-        writer
-            .write_all(&[3, 0, 0, 0, b'{', b'}', b'!'])
-            .await
-            .unwrap();
+        writer.write_all(&3_u32.to_ne_bytes()).await.unwrap();
+        writer.write_all(b"{}!").await.unwrap();
         assert_eq!(
             read_frame(&mut reader).await.unwrap(),
             Some(b"{}!".to_vec())
         );
+    }
+
+    #[tokio::test]
+    async fn native_frame_writer_uses_native_byte_order() {
+        let (mut writer, mut reader) = tokio::io::duplex(16);
+        write_frame(&mut writer, b"{} ").await.unwrap();
+
+        let mut header = [0; 4];
+        reader.read_exact(&mut header).await.unwrap();
+        assert_eq!(header, 3_u32.to_ne_bytes());
+        let mut payload = vec![0; 3];
+        reader.read_exact(&mut payload).await.unwrap();
+        assert_eq!(payload, b"{} ");
     }
 
     #[tokio::test]
@@ -219,7 +230,7 @@ mod tests {
     async fn oversized_native_frames_are_rejected_before_allocation() {
         let (mut writer, mut reader) = tokio::io::duplex(16);
         writer
-            .write_all(&((MAX_FRAME as u32) + 1).to_le_bytes())
+            .write_all(&((MAX_FRAME as u32) + 1).to_ne_bytes())
             .await
             .unwrap();
         let error = read_frame(&mut reader).await.unwrap_err();

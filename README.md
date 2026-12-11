@@ -119,7 +119,7 @@ prototype, is omitted from release archives, and lists no supported Shell major
 until a real GNOME session has been tested. Other sessions use their native IPC
 or generic X11 backend where available.
 
-The native host manifest is placed under `~/.config/BraveSoftware/Brave-Browser/NativeMessagingHosts/`. Website blocking works without ActivityWatch history; daily website limits require a local Brave web bucket and a matching AFK bucket. Generic Chrome buckets are not used for Brave limits, so aw-limiter will not charge Chrome browsing to Brave.
+By default, the native host manifest is placed under `~/.config/BraveSoftware/Brave-Browser/NativeMessagingHosts/`; `XDG_CONFIG_HOME` can select another conventional config root. Flatpak Brave and Brave installations using a custom `--user-data-dir` or another native-host directory are unsupported. Website blocking works without ActivityWatch history; daily website limits require a local Brave web bucket and a matching AFK bucket. Generic Chrome buckets are not used for Brave limits, so aw-limiter will not charge Chrome browsing to Brave.
 
 ## Usage
 
@@ -226,6 +226,7 @@ The daemon uses `$XDG_RUNTIME_DIR/aw-limiter/control.sock` for local IPC and hol
 
 - **Backend unavailable:** run `aw-limiter desktop detect --json` and confirm `I3SOCK` or `SWAYSOCK` points to a live compositor IPC socket.
 - **Daemon unavailable:** start `aw-limiter daemon` from the graphical session, then retry the CLI command.
+- **The daemon cannot decode a desktop command:** stop the old daemon and restart `aw-limiter daemon` after upgrading the CLI.
 - **Dashboard unavailable:** run `aw-limiter dashboard` to retrieve its current URL; the port changes when the daemon restarts.
 - **An app is missing:** use **Refresh apps** in Distractions. The catalog combines installed desktop launchers with currently open application windows.
 - **No matching windows:** compare the identifiers shown under the app name with `aw-limiter desktop windows --json`. Shared identifiers are excluded from matching.

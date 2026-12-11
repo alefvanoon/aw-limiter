@@ -92,6 +92,14 @@ The optional second argument to `scripts/install.sh` is a Brave channel name:
 `stable`, `beta`, `nightly`, `dev`, or `origin`. The extension itself is not
 installed by the script.
 
+This registration supports conventional native Brave installations whose
+native-host directory is
+`$XDG_CONFIG_HOME/BraveSoftware/<channel>/NativeMessagingHosts` (defaulting to
+`~/.config/BraveSoftware/<channel>/NativeMessagingHosts`). Flatpak Brave and
+Brave installations using a custom `--user-data-dir` or another native-host
+directory are unsupported. The installer does not discover or register those
+locations.
+
 ## Removal
 
 From the same checkout, run:
