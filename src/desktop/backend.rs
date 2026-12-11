@@ -48,6 +48,12 @@ pub trait DesktopBackend: Send + Sync {
     async fn list_windows(&self) -> Result<Vec<Window>>;
     async fn focused_window(&self) -> Result<Option<Window>>;
     async fn subscribe(&self) -> Result<WindowEventStream>;
+    /// Release any singleton endpoint owned by this backend before the daemon
+    /// creates a replacement instance after a disconnect. Most backends own no
+    /// daemon-side endpoint and can keep the default implementation.
+    async fn prepare_for_reconnect(&self) -> Result<()> {
+        Ok(())
+    }
     async fn restrict_window(
         &self,
         id: &WindowId,

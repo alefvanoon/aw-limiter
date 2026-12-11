@@ -99,18 +99,40 @@ fn is_retryable_initialization_error(error: &crate::error::Error) -> bool {
     )
 }
 
-async fn reconnect(requested_backend: BackendKind) -> Result<(DesktopEvent, WindowEventStream)> {
-    let backend = connect(requested_backend).await?;
+async fn reconnect(
+    requested_backend: BackendKind,
+    previous_backend: &dyn DesktopBackend,
+) -> Result<DesktopSession> {
+    let backend = prepare_then_connect(previous_backend, || connect(requested_backend)).await?;
     // Subscribe before listing so changes during the snapshot are queued.
-    let stream = backend.subscribe().await?;
+    let events = backend.subscribe().await?;
     let windows = backend.list_windows().await?;
-    Ok((DesktopEvent::Reconnected { backend, windows }, stream))
+    Ok(DesktopSession {
+        backend,
+        events,
+        windows,
+    })
+}
+
+async fn prepare_then_connect<T, F, Fut>(
+    previous_backend: &dyn DesktopBackend,
+    connect: F,
+) -> Result<T>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = Result<T>>,
+{
+    if let Err(error) = previous_backend.prepare_for_reconnect().await {
+        warn!(%error, "could not release previous backend endpoint before reconnect");
+    }
+    connect().await
 }
 
 pub(super) async fn supervise(
     mut stream: WindowEventStream,
     events: mpsc::Sender<DesktopEvent>,
     requested_backend: BackendKind,
+    mut current_backend: Arc<dyn DesktopBackend>,
 ) {
     const STABLE_CONNECTION: Duration = Duration::from_secs(60);
 
@@ -136,12 +158,19 @@ pub(super) async fn supervise(
 
         loop {
             sleep(backoff.delay()).await;
-            match reconnect(requested_backend).await {
-                Ok((session, next_stream)) => {
-                    if events.send(session).await.is_err() {
+            match reconnect(requested_backend, current_backend.as_ref()).await {
+                Ok(session) => {
+                    let next_backend = Arc::clone(&session.backend);
+                    let next_stream = session.events;
+                    let event = DesktopEvent::Reconnected {
+                        backend: session.backend,
+                        windows: session.windows,
+                    };
+                    if events.send(event).await.is_err() {
                         return;
                     }
                     stream = next_stream;
+                    current_backend = next_backend;
                     connected_at = Instant::now();
                     backoff.on_connected();
                     break;
@@ -198,7 +227,30 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use crate::error::Error;
+    use crate::{desktop::backends::mock::MockBackend, error::Error};
+
+    #[tokio::test]
+    async fn reconnect_releases_the_previous_backend_before_claiming_its_endpoint() {
+        let previous = Arc::new(MockBackend::new(vec![]));
+        let previous_for_connect = previous.clone();
+        let previous_backend: Arc<dyn DesktopBackend> = previous.clone();
+        let replacement = Arc::new(MockBackend::new(vec![]));
+        let replacement: Arc<dyn DesktopBackend> = replacement;
+
+        let connected = prepare_then_connect(previous_backend.as_ref(), move || async move {
+            if previous_for_connect.reconnect_preparations() == 0 {
+                return Err(Error::BackendUnavailable(
+                    "previous D-Bus service owner is still active".into(),
+                ));
+            }
+            Ok(replacement)
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(previous.reconnect_preparations(), 1);
+        assert_eq!(connected.name(), "mock");
+    }
 
     #[tokio::test]
     async fn startup_retries_unavailable_ipc_until_the_backend_recovers() {

@@ -10,7 +10,9 @@ Type=simple
 ExecStart=%h/.local/bin/aw-limiter daemon
 Restart=on-failure
 RestartSec=5
-TimeoutStopSec=15
+# KDE restore requests can wait for a compositor bridge response; shutdown
+# restores windows concurrently and needs time to finish a large window set.
+TimeoutStopSec=2min
 UMask=0077
 NoNewPrivileges=yes
 ProtectSystem=full

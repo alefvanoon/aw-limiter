@@ -20,6 +20,9 @@ All notable changes to aw-limiter are documented here. This project follows [Kee
 - Daily-budget monitor resets no longer clear active restrictions on every same-day rule edit, and known blocks remain enforced when ActivityWatch is unavailable.
 - Daemon-backed desktop inspection and event watching now use the daemon's selected backend, avoiding a second desktop bridge connection; event subscriptions are bounded and close cleanly with the CLI client.
 - Daemon startup retries transient desktop IPC failures, serves stop requests while waiting for the compositor, and reports initialization to other CLI commands.
+- KDE reconnect releases the previous session-bus endpoint before acquiring it for a replacement bridge connection.
+- Shutdown restores owned windows with bounded concurrency, avoiding per-window waits for an unresponsive compositor bridge.
+- The dashboard rejects cleartext remote ActivityWatch endpoints using the daemon's same loopback-only rule.
 - The CLI explains when an older running daemon must be restarted before it can handle newer desktop inspection or event-watch commands.
 - Uninstall requests graceful shutdown through the per-user CLI before deleting binaries, covering daemons started outside systemd.
 - Release archives now include their referenced contributor guide and uninstaller, and CI verifies archive checksums and required contents before publishing.

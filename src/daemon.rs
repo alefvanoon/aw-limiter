@@ -148,6 +148,7 @@ pub async fn run_with_backend(requested_backend: BackendKind) -> Result<()> {
     let installed = InstalledApplications::discover();
     let catalog = installed.with_windows(&windows);
     let policy = prepare_policy(policy, &catalog)?;
+    let event_backend = Arc::clone(&backend);
     let mut daemon = Daemon::new(backend, policy, policy_path, catalog)?;
     daemon.installed = installed;
     daemon.windows = windows;
@@ -188,6 +189,7 @@ pub async fn run_with_backend(requested_backend: BackendKind) -> Result<()> {
         event_stream,
         events,
         requested_backend,
+        event_backend,
     ));
     let (evaluations, mut budget_rx) = mpsc::channel(1);
     let budget_task = tokio::spawn(budget_monitor::monitor(

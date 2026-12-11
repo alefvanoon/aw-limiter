@@ -208,6 +208,27 @@ test('policy rejects invalid ActivityWatch URLs', () => {
   }, profiles));
 });
 
+test('policy accepts cleartext ActivityWatch only on loopback, matching daemon validation', () => {
+  const normalizeAwUrl = (base_url) => normalizePolicy({
+    version: 1,
+    focus_apps: [],
+    daily_limits: {},
+    settings: { activitywatch: { base_url } },
+  }, profiles);
+
+  for (const url of [
+    'http://localhost:5600/',
+    'http://127.0.0.2:5600/',
+    'http://[::1]:5600/',
+    'https://activitywatch.example/',
+  ]) {
+    assert.doesNotThrow(() => normalizeAwUrl(url), url);
+  }
+  for (const url of ['http://192.0.2.1:5600/', 'http://activitywatch.example/']) {
+    assert.throws(() => normalizeAwUrl(url), /HTTPS/u, url);
+  }
+});
+
 test('policy normalization rejects unknown apps, invalid versions, and zero limits', () => {
   assert.throws(() => normalizePolicy({ version: 1, focus_apps: ['other'], daily_limits: {} }, profiles));
   assert.throws(() => normalizePolicy({ version: 3, focus_apps: [], daily_limits: {} }, profiles));

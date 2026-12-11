@@ -31,6 +31,8 @@ The archive targets x86_64 GNU/Linux. Verify its checksum using the adjacent
 `SHA256SUMS` release asset before extracting. The service is installed but not
 enabled; follow the session environment steps below if you want to run it with
 systemd. The KWin bridge and Brave extension are included under `extensions/`.
+The unit allows up to two minutes for graceful shutdown so the daemon can
+restore windows it hid; ordinary shutdowns should finish much sooner.
 The archive includes `scripts/uninstall.sh`; `scripts/install.sh` is a
 source-checkout helper and is not included because prebuilt binaries are
 installed manually as shown above.

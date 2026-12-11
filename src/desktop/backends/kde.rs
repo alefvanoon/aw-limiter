@@ -565,6 +565,23 @@ impl DesktopBackend for KdeBackend {
             .find(|window| window.focused))
     }
 
+    async fn prepare_for_reconnect(&self) -> Result<()> {
+        match timeout(
+            Duration::from_secs(3),
+            self._connection.release_name(DBUS_NAME),
+        )
+        .await
+        {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(error)) => Err(Error::BackendUnavailable(format!(
+                "could not release KWin bridge D-Bus name before reconnect: {error}"
+            ))),
+            Err(_) => Err(Error::BackendUnavailable(
+                "timed out releasing KWin bridge D-Bus name before reconnect".into(),
+            )),
+        }
+    }
+
     async fn subscribe(&self) -> Result<WindowEventStream> {
         self.events_rx
             .lock()

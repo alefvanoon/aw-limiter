@@ -29,9 +29,11 @@ pub struct MockBackend {
     available: Arc<Mutex<bool>>,
     restriction_failures: Arc<Mutex<usize>>,
     restoration_failures: Arc<Mutex<usize>>,
+    restore_barrier: Arc<Mutex<Option<Arc<tokio::sync::Barrier>>>>,
     close_requests: Arc<Mutex<Vec<WindowId>>>,
     recovery_calls: Arc<AtomicUsize>,
     recovery_result: Arc<Mutex<usize>>,
+    reconnect_preparations: Arc<AtomicUsize>,
 }
 
 impl MockBackend {
@@ -55,9 +57,11 @@ impl MockBackend {
             available: Arc::new(Mutex::new(true)),
             restriction_failures: Arc::new(Mutex::new(0)),
             restoration_failures: Arc::new(Mutex::new(0)),
+            restore_barrier: Arc::new(Mutex::new(None)),
             close_requests: Arc::new(Mutex::new(Vec::new())),
             recovery_calls: Arc::new(AtomicUsize::new(0)),
             recovery_result: Arc::new(Mutex::new(0)),
+            reconnect_preparations: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -70,6 +74,12 @@ impl MockBackend {
     pub fn fail_next_restorations(&self, count: usize) {
         if let Ok(mut failures) = self.restoration_failures.lock() {
             *failures = count;
+        }
+    }
+
+    pub fn synchronize_restorations(&self, participants: usize) {
+        if let Ok(mut barrier) = self.restore_barrier.lock() {
+            *barrier = Some(Arc::new(tokio::sync::Barrier::new(participants)));
         }
     }
 
@@ -100,6 +110,10 @@ impl MockBackend {
 
     pub fn recovery_calls(&self) -> usize {
         self.recovery_calls.load(Ordering::Relaxed)
+    }
+
+    pub fn reconnect_preparations(&self) -> usize {
+        self.reconnect_preparations.load(Ordering::Relaxed)
     }
 
     pub fn replace_windows(&self, windows: Vec<Window>) {
@@ -181,6 +195,11 @@ impl DesktopBackend for MockBackend {
         Ok(receiver)
     }
 
+    async fn prepare_for_reconnect(&self) -> Result<()> {
+        self.reconnect_preparations.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+
     async fn restrict_window(
         &self,
         id: &WindowId,
@@ -241,6 +260,14 @@ impl DesktopBackend for MockBackend {
     }
 
     async fn restore_window(&self, receipt: &RestrictionReceipt) -> Result<()> {
+        let barrier = self
+            .restore_barrier
+            .lock()
+            .map_err(|_| Error::Backend("mock restore barrier state poisoned".into()))?
+            .clone();
+        if let Some(barrier) = barrier {
+            barrier.wait().await;
+        }
         {
             let mut failures = self
                 .restoration_failures

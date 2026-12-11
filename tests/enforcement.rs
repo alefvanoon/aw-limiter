@@ -451,6 +451,34 @@ async fn shutdown_restores_owned_windows() {
 }
 
 #[tokio::test]
+async fn shutdown_restores_multiple_windows_concurrently() {
+    let backend = Arc::new(MockBackend::new(vec![
+        window("a", "firefox"),
+        window("b", "firefox"),
+    ]));
+    let controller = controller(backend.clone());
+    controller.block("firefox").await.unwrap();
+    backend.synchronize_restorations(2);
+
+    tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        controller.restore_on_shutdown(),
+    )
+    .await
+    .expect("shutdown restoration should not serialize slow desktop requests")
+    .unwrap();
+
+    assert!(
+        backend
+            .list_windows()
+            .await
+            .unwrap()
+            .iter()
+            .all(|window| !window.scratchpad)
+    );
+}
+
+#[tokio::test]
 async fn shutdown_retains_receipts_after_a_transient_restore_failure() {
     let backend = Arc::new(MockBackend::new(vec![window("a", "firefox")]));
     let controller = controller(backend.clone());

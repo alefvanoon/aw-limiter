@@ -3,6 +3,8 @@ use std::{
     sync::{Arc, Mutex, RwLock},
 };
 
+use futures_util::stream::{self, StreamExt};
+
 use crate::{
     config::EnforcementConfig,
     desktop::{
@@ -18,6 +20,8 @@ use crate::{
 };
 
 pub use crate::enforcement::state::BlockReason;
+
+const SHUTDOWN_RESTORE_CONCURRENCY: usize = 32;
 
 #[derive(Clone, Debug, Default)]
 pub struct PolicyStatus {
@@ -470,10 +474,23 @@ impl EnforcementController {
                 .map(|entry| entry.receipt.clone())
                 .collect()
         };
+        // A stalled bridge should consume one request timeout, not one timeout
+        // per restricted window. Keep concurrent compositor commands bounded.
+        let results = stream::iter(receipts)
+            .map(|receipt| {
+                let controller = self;
+                async move {
+                    let id = receipt.window_id.clone();
+                    (id, controller.restore_owned_window(&receipt).await)
+                }
+            })
+            .buffer_unordered(SHUTDOWN_RESTORE_CONCURRENCY)
+            .collect::<Vec<_>>()
+            .await;
         let mut first_error = None;
-        for receipt in receipts {
-            if let Err(error) = self.restore_owned_window(&receipt).await {
-                tracing::warn!(window = %receipt.window_id, %error, "could not restore window during shutdown");
+        for (window_id, result) in results {
+            if let Err(error) = result {
+                tracing::warn!(window = %window_id, %error, "could not restore window during shutdown");
                 first_error.get_or_insert(error);
             }
         }

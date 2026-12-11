@@ -90,6 +90,9 @@ export function normalizePolicy(policy, profiles) {
   if (!['http:', 'https:'].includes(parsedUrl.protocol) || !parsedUrl.hostname) {
     throw new Error('ActivityWatch URL must be a valid HTTP or HTTPS address.');
   }
+  if (parsedUrl.protocol === 'http:' && !isLoopbackHost(parsedUrl.hostname)) {
+    throw new Error('ActivityWatch must use HTTPS unless the server is on localhost or a loopback address.');
+  }
   const bucket = (value) => typeof value === 'string' && value.trim() ? value.trim() : 'auto';
   const enforcement = settings.enforcement ?? {};
   const strategy = enforcement.strategy ?? 'auto';
@@ -119,6 +122,15 @@ export function normalizePolicy(policy, profiles) {
       },
     },
   };
+}
+
+function isLoopbackHost(hostname) {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/gu, '');
+  if (host === 'localhost' || host === '::1') return true;
+  const octets = host.split('.');
+  return octets.length === 4
+    && Number(octets[0]) === 127
+    && octets.every((octet) => /^\d{1,3}$/u.test(octet) && Number(octet) <= 255);
 }
 
 export function minutesToSeconds(value) {
