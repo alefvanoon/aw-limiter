@@ -248,10 +248,12 @@ cargo fmt --all -- --check
 cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked --all-targets --all-features
 cargo build --locked --release --all-features --bins
+cargo deny --locked --all-features check
 node --test --test-timeout=10000 --test-force-exit --test-concurrency=1 integrations/aw-limiter/dashboard/*.test.mjs extensions/brave/*.test.mjs extensions/kwin/main.test.mjs
+sh scripts/test-install.sh
 ```
 
-The complete desktop and website integration matrix requires the appropriate graphical session, ActivityWatch, and Brave. Consult [`ARCHITECTURE.md`](ARCHITECTURE.md) and [`docs/manual-test-matrix.md`](docs/manual-test-matrix.md) before changing backend behavior. CI checks the declared Rust 1.89 floor and stable; its passing checks are the release baseline.
+Install `cargo-deny` using the steps in [`docs/dependencies.md`](docs/dependencies.md) before running the dependency policy check. The complete desktop and website integration matrix requires the appropriate graphical session, ActivityWatch, and Brave. Consult [`ARCHITECTURE.md`](ARCHITECTURE.md) and [`docs/manual-test-matrix.md`](docs/manual-test-matrix.md) before changing backend behavior. CI checks the declared Rust 1.89 floor and stable; its passing checks are the release baseline.
 
 ## Releases
 

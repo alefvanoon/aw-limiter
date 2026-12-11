@@ -19,6 +19,9 @@ All notable changes to aw-limiter are documented here. This project follows [Kee
 
 - Replaced the unmaintained `chrono` dependency with Jiff for time-zone-aware local-day boundaries.
 - Updated `serde_json` to 1.0.157 and D-Bus integration to `zbus` 6. The minimum supported Rust version is now 1.89, matching the D-Bus stack.
+- Updated the locked Serde crates to 1.0.230 to avoid the yanked 1.0.229 release.
+- Release archives omit the GNOME Shell prototype until a specific Shell major has been runtime-tested.
+- CI checks the Rust dependency advisory, license, source, and duplicate-version policy; release verification checks archive contents, ELF architecture, and the glibc 2.35 compatibility ceiling.
 
 ### Fixed
 
@@ -49,10 +52,3 @@ All notable changes to aw-limiter are documented here. This project follows [Kee
 - Changing the configured restriction strategy now reconciles and safely migrates existing owned windows, including manual and daily-budget blocks.
 - Website rules are disabled with an explicit reconnect message when daemon status is unavailable; save confirmation remains visible after refresh.
 - Repeating the Focus Mode start command while a session is running or paused now returns an error without resetting its elapsed time.
-
-### Changed
-
-- Release archives omit the GNOME Shell prototype until a specific Shell major has been runtime-tested.
-- Updated the locked Serde crates to 1.0.230 to avoid the yanked 1.0.229 release.
-- Minimum supported Rust version is 1.87 to support the selected zbus 5 release used by desktop bridges.
-- CI checks the Rust dependency advisory, license, source, and duplicate-version policy; release verification checks archive contents, ELF architecture, and the glibc 2.35 compatibility ceiling.

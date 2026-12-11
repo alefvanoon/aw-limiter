@@ -13,11 +13,12 @@ Build and run the automated checks from the repository root:
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy --all-targets --all-features -- -D warnings
-cargo test --locked --all-features
-cargo build --locked --release --bins
+cargo clippy --locked --all-targets --all-features -- -D warnings
+cargo test --locked --all-targets --all-features
+cargo build --locked --release --all-features --bins
 cargo deny --locked --all-features check
-node --test --test-timeout=10000 --test-force-exit integrations/aw-limiter/dashboard/*.test.mjs extensions/brave/*.test.mjs extensions/kwin/main.test.mjs
+node --test --test-timeout=10000 --test-force-exit --test-concurrency=1 integrations/aw-limiter/dashboard/*.test.mjs extensions/brave/*.test.mjs extensions/kwin/main.test.mjs
+sh scripts/test-install.sh
 ```
 
 See [Dependency policy](docs/dependencies.md) for installing cargo-deny and generating the third-party license inventory.
