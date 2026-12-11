@@ -212,7 +212,7 @@ An environment is marked runtime-tested only after being exercised in that deskt
 | KDE Plasma 6 (Wayland/X11) | KWin script and session D-Bus bridge implemented; compiled and protocol-tested | Script-reload ownership recovery has Rust and script-level regression tests; Plasma runtime verification is pending. Install the KWin script described in [`docs/install.md`](docs/install.md) |
 | GNOME (Wayland/X11) | Source prototype and session D-Bus adapter; Rust protocol tests and JavaScript syntax check | Runtime verification pending; no installable extension or supported Shell major is shipped |
 | Hyprland | Native command/event socket adapter implemented; compiled and protocol-tested | Runtime verification pending |
-| Brave website enforcement | MV3 extension and native host implemented | Focus block, unblock, daemon-disconnect cleanup, and a live ActivityWatch daily-limit redirect smoke-tested with isolated profiles. Already-open page overlays have automated coverage but still need a live Brave smoke test; ordinary sandboxed Brave startup remains unverified. |
+| Brave website enforcement | MV3 extension and native host implemented | Focus block/unblock, daemon-disconnect cleanup, ActivityWatch daily-limit redirect, and an already-open-page overlay preserving form state were smoke-tested with isolated profiles. Ordinary sandboxed Brave startup remains unverified. |
 
 See the [manual test matrix](docs/manual-test-matrix.md) for detailed verification status and remaining checks. Wayland has no universal window-management API, so KDE and GNOME use desktop-specific bridges, while Sway and Hyprland use their compositor IPC.
 
