@@ -379,10 +379,10 @@ impl HyprlandBackend {
 
     async fn close_window(&self, id: &WindowId, expected: Option<&Window>) -> Result<()> {
         let current = self.current_window(id).await?;
-        if let Some(expected) = expected {
-            if expected.id != current.id || !expected.same_application_identity(&current) {
-                return Err(Error::WindowGone(id.to_string()));
-            }
+        if let Some(expected) = expected
+            && (expected.id != current.id || !expected.same_application_identity(&current))
+        {
+            return Err(Error::WindowGone(id.to_string()));
         }
         let address = self.parse_id(id)?;
         self.dispatch(&close_window_command(&address)).await
@@ -934,10 +934,10 @@ async fn event_loop(stream: UnixStream, context: EventLoopContext) {
                 })
             }
         };
-        if let Some(event) = event {
-            if sender.send(event).await.is_err() {
-                return;
-            }
+        if let Some(event) = event
+            && sender.send(event).await.is_err()
+        {
+            return;
         }
     }
     let _ = sender.send(WindowEvent::BackendDisconnected).await;

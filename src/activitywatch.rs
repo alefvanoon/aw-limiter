@@ -3,7 +3,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
 };
 
-use chrono::{DateTime, TimeDelta};
+use jiff::Timestamp;
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -451,9 +451,10 @@ pub fn aggregate_website_usage(events: &[ActivityWatchEvent]) -> Vec<WebsiteUsag
 }
 
 fn parse_usage_bounds(start: &str, end: &str) -> Result<(i64, i64)> {
-    let parse = |value| {
-        DateTime::parse_from_rfc3339(value)
-            .map(|date| date.timestamp_micros())
+    let parse = |value: &str| {
+        value
+            .parse::<Timestamp>()
+            .map(|date| date.as_microsecond())
             .map_err(|error| {
                 Error::Config(format!(
                     "invalid RFC 3339 ActivityWatch query time: {error}"
@@ -477,21 +478,18 @@ fn website_usage_within(
     let mut hosts = Vec::new();
     let mut boundaries = Vec::new();
     for event in events {
-        let Ok(start) = DateTime::parse_from_rfc3339(&event.timestamp) else {
+        let Ok(start) = event.timestamp.parse::<Timestamp>() else {
             continue;
         };
-        let Some(duration) = Duration::try_from_secs_f64(event.duration)
-            .ok()
-            .and_then(|duration| TimeDelta::from_std(duration).ok())
-        else {
+        let Some(duration) = Duration::try_from_secs_f64(event.duration).ok() else {
             continue;
         };
-        let Some(end) = start.checked_add_signed(duration) else {
+        let Ok(end) = start.checked_add(duration) else {
             continue;
         };
-        let source_start = start.timestamp_micros();
+        let source_start = start.as_microsecond();
         let start = source_start.max(period_start);
-        let end = end.timestamp_micros().min(period_end);
+        let end = end.as_microsecond().min(period_end);
         if start >= end {
             continue;
         }
@@ -515,13 +513,12 @@ fn website_usage_within(
     let mut previous = boundaries.first().map_or(0, |(time, _, _)| *time);
     let mut usage = BTreeMap::<&str, f64>::new();
     for (time, opens, priority) in boundaries {
-        if time > previous {
-            if let Some((_, Reverse(index))) = active.last().copied() {
-                if let Some(host) = hosts[index].as_deref() {
-                    let seconds = (time as i128 - previous as i128) as f64 / 1_000_000.0;
-                    *usage.entry(host).or_default() += seconds;
-                }
-            }
+        if time > previous
+            && let Some((_, Reverse(index))) = active.last().copied()
+            && let Some(host) = hosts[index].as_deref()
+        {
+            let seconds = (time as i128 - previous as i128) as f64 / 1_000_000.0;
+            *usage.entry(host).or_default() += seconds;
         }
         previous = time;
         if opens {

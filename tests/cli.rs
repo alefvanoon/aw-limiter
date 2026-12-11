@@ -1,4 +1,4 @@
-use aw_limiter::cli::Cli;
+use aw_limiter::{cli::Cli, desktop::detection::BackendKind};
 use clap::Parser;
 
 #[test]
@@ -43,10 +43,15 @@ fn parses_brave_native_host_install_command() {
 #[test]
 fn daemon_accepts_only_supported_backend_overrides() {
     assert!(Cli::try_parse_from(["aw-limiter", "daemon"]).is_ok());
-    for backend in ["auto", "i3", "sway", "x11", "kde", "gnome", "hyprland"] {
+    for backend in BackendKind::ALL {
+        let name = backend.as_str();
         assert!(
-            Cli::try_parse_from(["aw-limiter", "daemon", "--backend", backend]).is_ok(),
-            "expected daemon backend to parse: {backend}"
+            Cli::try_parse_from(["aw-limiter", "daemon", "--backend", name]).is_ok(),
+            "expected daemon backend to parse: {name}"
+        );
+        assert!(
+            Cli::try_parse_from(["aw-limiter", "desktop", "detect", "--backend", name]).is_ok(),
+            "expected detection backend to parse: {name}"
         );
     }
     assert!(Cli::try_parse_from(["aw-limiter", "daemon", "--backend", "plasma"]).is_err());

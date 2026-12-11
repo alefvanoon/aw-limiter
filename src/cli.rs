@@ -83,13 +83,8 @@ enum TopCommand {
 #[derive(Clone, Debug, Args)]
 struct DaemonArgs {
     /// Select a desktop backend explicitly; auto detects the active session.
-    #[arg(
-        long,
-        value_name = "BACKEND",
-        value_parser = ["auto", "i3", "sway", "x11", "kde", "gnome", "hyprland"],
-        default_value = "auto"
-    )]
-    backend: String,
+    #[arg(long, value_name = "BACKEND", default_value = "auto")]
+    backend: BackendKind,
 }
 
 #[derive(Debug, Subcommand)]
@@ -179,8 +174,8 @@ struct JsonArgs {
 #[derive(Clone, Debug, Args)]
 struct DetectArgs {
     /// Force a backend for this diagnostic command instead of automatic detection.
-    #[arg(long, value_parser = ["auto", "i3", "sway", "x11", "kde", "gnome", "hyprland"])]
-    backend: Option<String>,
+    #[arg(long)]
+    backend: Option<BackendKind>,
     /// Print machine-readable JSON.
     #[arg(long)]
     json: bool,
@@ -255,7 +250,7 @@ pub async fn run(cli: Cli) -> Result<()> {
     match cli.command {
         TopCommand::Daemon(args) => {
             init_logging()?;
-            daemon::run_with_backend(BackendKind::from_str(&args.backend)?).await
+            daemon::run_with_backend(args.backend).await
         }
         TopCommand::Dashboard(args) => show_dashboard(args.json).await,
         TopCommand::Status(args) => show_status(args.json).await,
@@ -429,11 +424,7 @@ fn print_aw_status(status: &ActivityWatchStatus) {
 async fn run_desktop(command: DesktopCommand) -> Result<()> {
     match command {
         DesktopCommand::Detect(args) => {
-            let requested = args
-                .backend
-                .as_deref()
-                .map(BackendKind::from_str)
-                .transpose()?;
+            let requested = args.backend;
             let report = match client::send(IpcCommand::Status).await {
                 Ok(reply) => {
                     let daemon_report = detection_report_from_daemon(reply)?;
@@ -1116,7 +1107,7 @@ mod tests {
             panic!("expected daemon command");
         };
 
-        assert_eq!(args.backend, BackendKind::Auto.as_str());
+        assert_eq!(args.backend, BackendKind::Auto);
     }
 
     #[test]

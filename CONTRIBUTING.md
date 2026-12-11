@@ -4,7 +4,7 @@ Thanks for helping improve aw-limiter. Keep changes focused, preserve user data,
 
 ## Development setup
 
-- Rust 1.87 or newer with Cargo.
+- Rust 1.89 or newer with Cargo.
 - Node.js 22.13 or newer for dashboard, Brave, and KWin bridge tests.
 - cargo-deny 0.20.2 for dependency advisory, license, source, and version checks.
 - A Linux graphical session for desktop backend runtime checks.

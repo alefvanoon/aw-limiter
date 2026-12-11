@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{Local, NaiveDate};
+use jiff::{ZonedDateTime, civil::Date};
 use tokio::{
     sync::{mpsc, watch},
     time::{Instant, sleep_until},
@@ -11,7 +11,9 @@ use crate::{
     config::{ActivityWatchConfig, AppConfig},
     dashboard::DashboardPolicy,
     enforcement::{
-        budget::{BUDGET_POLL_INTERVAL, apps_over_budget, local_day_bounds, local_day_start},
+        budget::{
+            BUDGET_POLL_INTERVAL, apps_over_budget, local_day_bounds, local_day_start, local_now,
+        },
         matcher::ApplicationMatcher,
     },
     error::{Error, Result},
@@ -68,7 +70,7 @@ impl BudgetRules {
         &self,
         client: &Result<ActivityWatchClient>,
         kind: BudgetKind,
-        now: chrono::DateTime<Local>,
+        now: &ZonedDateTime,
     ) -> Result<BTreeSet<String>> {
         if !self.enabled_for(kind) {
             return Ok(BTreeSet::new());
@@ -104,7 +106,7 @@ pub(super) enum BudgetKind {
 
 pub(super) struct BudgetEvaluation {
     pub revision: u64,
-    pub date: NaiveDate,
+    pub date: Date,
     pub kind: BudgetKind,
     /// Startup and local-day resets are delivered before the first query.
     pub blocked: Option<Result<BTreeSet<String>>>,
@@ -136,8 +138,8 @@ async fn monitor_kind(
             client = ActivityWatchClient::new(&config);
         }
 
-        let now = Local::now();
-        let date = now.date_naive();
+        let now = local_now();
+        let date = now.date();
         let enabled = current.enabled_for(kind);
         if enabled && announced_date != Some(date) {
             let evaluation = BudgetEvaluation {
@@ -151,9 +153,11 @@ async fn monitor_kind(
             }
             announced_date = Some(date);
         }
-        let next_day = date.succ_opt().and_then(local_day_start);
+        let next_day = date.tomorrow().ok().and_then(local_day_start);
         let rollover = next_day
-            .and_then(|next_day| (next_day - now).to_std().ok())
+            .and_then(|next_day| {
+                std::time::Duration::try_from(next_day.timestamp() - now.timestamp()).ok()
+            })
             .filter(|delay| !delay.is_zero())
             .map(|delay| Instant::now() + delay);
 
@@ -165,7 +169,7 @@ async fn monitor_kind(
             _ = sleep_until(rollover.unwrap_or_else(Instant::now)), if enabled && rollover.is_some() => {
                 continue;
             }
-            blocked = current.evaluate(&client, kind, now) => blocked,
+            blocked = current.evaluate(&client, kind, &now) => blocked,
         };
         let evaluation = BudgetEvaluation {
             revision: current.revision,
@@ -203,11 +207,14 @@ mod tests {
     async fn website_daily_limit_blocks_matching_active_activitywatch_usage() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base_url = format!("http://{}/", listener.local_addr().unwrap());
-        let now = Local::now();
-        let day_start = local_day_start(now.date_naive()).unwrap();
-        let timestamp = (now - chrono::Duration::seconds(90))
-            .max(day_start)
-            .to_rfc3339();
+        let now = local_now();
+        let day_start = local_day_start(now.date()).unwrap();
+        let timestamp = now
+            .timestamp()
+            .checked_sub(std::time::Duration::from_secs(90))
+            .unwrap()
+            .max(day_start.timestamp())
+            .to_string();
         let app = Router::new()
             .route(
                 "/api/0/info",
@@ -242,7 +249,7 @@ mod tests {
         let client = ActivityWatchClient::new(&policy.settings.activitywatch);
 
         let blocked = rules
-            .evaluate(&client, BudgetKind::Websites, Local::now())
+            .evaluate(&client, BudgetKind::Websites, &local_now())
             .await
             .unwrap();
 
@@ -375,10 +382,10 @@ mod tests {
 
         let result = timeout(std::time::Duration::from_secs(2), async {
             while let Some(evaluation) = results.recv().await {
-                if evaluation.kind == BudgetKind::Apps {
-                    if let Some(result) = evaluation.blocked {
-                        return result;
-                    }
+                if evaluation.kind == BudgetKind::Apps
+                    && let Some(result) = evaluation.blocked
+                {
+                    return result;
                 }
             }
             panic!("budget monitor exited");

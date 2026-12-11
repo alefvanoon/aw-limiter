@@ -228,7 +228,7 @@ async fn usage(State(state): State<DashboardHttpState>, headers: HeaderMap) -> R
     let config = state.policy.borrow().policy.settings.activitywatch.clone();
     let result = async {
         let client = ActivityWatchClient::new(&config)?;
-        let (start, end) = local_day_bounds(chrono::Local::now())?;
+        let (start, end) = local_day_bounds(&crate::enforcement::budget::local_now())?;
         client.app_usage(&start, &end).await
     }
     .await;
@@ -247,7 +247,7 @@ async fn websites(State(state): State<DashboardHttpState>, headers: HeaderMap) -
     let config = state.policy.borrow().policy.settings.activitywatch.clone();
     let result = async {
         let client = ActivityWatchClient::new(&config)?;
-        let (start, end) = local_day_bounds(chrono::Local::now())?;
+        let (start, end) = local_day_bounds(&crate::enforcement::budget::local_now())?;
         client.website_usage(&start, &end).await
     }
     .await;

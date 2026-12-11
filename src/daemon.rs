@@ -12,6 +12,7 @@ use std::{
     time::Duration,
 };
 
+use jiff::Timestamp;
 use tokio::{
     net::TcpListener,
     process::{Child, Command as ProcessCommand},
@@ -32,6 +33,7 @@ use crate::{
         model::{Window, WindowEvent},
     },
     enforcement::{
+        budget::local_now,
         controller::{BlockReason, EnforcementController},
         strategy::resolve_strategy,
     },
@@ -154,10 +156,10 @@ pub async fn run_with_backend(requested_backend: BackendKind) -> Result<()> {
     daemon.windows = windows;
     daemon.timer = Timer::load(&daemon.timer_path)?;
     daemon.settle_timer().await;
-    if daemon.timer.focusing() {
-        if let Err(error) = daemon.sync_focus().await {
-            warn!(%error, "could not fully reapply the running Focus timer");
-        }
+    if daemon.timer.focusing()
+        && let Err(error) = daemon.sync_focus().await
+    {
+        warn!(%error, "could not fully reapply the running Focus timer");
     }
     daemon.publish_site_rules();
     daemon.publish_status();
@@ -598,7 +600,7 @@ impl Daemon {
         }
         self.timer.next_deadline_ms().map(|deadline| {
             // Recheck the wall clock after suspend/resume and clock adjustments.
-            let ms = (deadline - chrono::Utc::now().timestamp_millis()).clamp(0, 1000);
+            let ms = (deadline - Timestamp::now().as_millisecond()).clamp(0, 1000);
             Duration::from_millis(ms as u64)
         })
     }
@@ -614,7 +616,7 @@ impl Daemon {
     }
 
     async fn settle_timer(&mut self) {
-        let now = chrono::Utc::now().timestamp_millis();
+        let now = Timestamp::now().as_millisecond();
         let was_focusing = self.timer.focusing();
         let completed = self.timer.expire(now);
         let focus_mode_completed = self.timer.expire_focus_mode(now).is_some();
@@ -640,7 +642,7 @@ impl Daemon {
 
     async fn timer_request(&mut self, command: Option<TimerCommand>) -> Result<TimerView> {
         self.settle_timer().await;
-        let now = chrono::Utc::now().timestamp_millis();
+        let now = Timestamp::now().as_millisecond();
         if let Some(command) = command {
             let mut next = self.timer.clone();
             next.apply(command, now)?;
@@ -719,7 +721,7 @@ impl Daemon {
     async fn apply_budget(&mut self, evaluation: BudgetEvaluation) -> Result<()> {
         // A slow query from yesterday must not reinstate yesterday's restrictions
         // after the monitor has already advanced to today's local date.
-        if evaluation.date != chrono::Local::now().date_naive() {
+        if evaluation.date != local_now().date() {
             return Ok(());
         }
 
@@ -903,10 +905,10 @@ async fn wait_for_notification(child: &mut Child, wait_limit: Duration) -> io::R
         Err(_) => {
             // `kill_on_drop` also covers task cancellation during shutdown. Kill and reap here
             // when the timeout itself fires so a hung notification helper cannot linger.
-            if let Err(error) = child.start_kill() {
-                if error.kind() != io::ErrorKind::InvalidInput {
-                    warn!(%error, "could not stop timed-out notification process");
-                }
+            if let Err(error) = child.start_kill()
+                && error.kind() != io::ErrorKind::InvalidInput
+            {
+                warn!(%error, "could not stop timed-out notification process");
             }
             if let Err(error) = child.wait().await {
                 warn!(%error, "could not reap timed-out notification process");
@@ -1230,11 +1232,14 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base_url = format!("http://{}/", listener.local_addr().unwrap());
-        let now = chrono::Local::now();
-        let day_start = crate::enforcement::budget::local_day_start(now.date_naive()).unwrap();
-        let timestamp = (now - chrono::Duration::seconds(90))
-            .max(day_start)
-            .to_rfc3339();
+        let now = local_now();
+        let day_start = crate::enforcement::budget::local_day_start(now.date()).unwrap();
+        let timestamp = now
+            .timestamp()
+            .checked_sub(Duration::from_secs(90))
+            .unwrap()
+            .max(day_start.timestamp())
+            .to_string();
         let activitywatch = Router::new()
             .route(
                 "/api/0/info",
@@ -1622,7 +1627,7 @@ mod tests {
         .unwrap();
         let initial_evaluation = || BudgetEvaluation {
             revision: 0,
-            date: chrono::Local::now().date_naive(),
+            date: local_now().date(),
             kind: budget_monitor::BudgetKind::Apps,
             blocked: Some(Ok(BTreeSet::from(["firefox".into()]))),
         };
@@ -1660,7 +1665,7 @@ mod tests {
             vec![],
         )
         .unwrap();
-        let date = chrono::Local::now().date_naive();
+        let date = local_now().date();
 
         daemon
             .apply_budget(BudgetEvaluation {
@@ -1770,7 +1775,7 @@ mod tests {
         daemon
             .apply_budget(BudgetEvaluation {
                 revision: 0,
-                date: chrono::Local::now().date_naive(),
+                date: local_now().date(),
                 kind: budget_monitor::BudgetKind::Apps,
                 blocked: Some(Ok(BTreeSet::from(["editor".into()]))),
             })

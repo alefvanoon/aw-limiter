@@ -370,10 +370,10 @@ impl EnforcementController {
             WindowEvent::FocusChanged(Some(window)) => {
                 {
                     let mut state = self.lock_state()?;
-                    if state.focused_window.as_ref() != Some(&window.id) {
-                        if let Some(previous) = state.focused_window.replace(window.id.clone()) {
-                            state.close_requested.remove(&previous);
-                        }
+                    if state.focused_window.as_ref() != Some(&window.id)
+                        && let Some(previous) = state.focused_window.replace(window.id.clone())
+                    {
+                        state.close_requested.remove(&previous);
                     }
                 }
                 self.enforce_window(&window, false).await?;
@@ -618,10 +618,10 @@ impl EnforcementController {
             }
         }
         let mut restored = false;
-        if let Some(entry) = previous {
-            if settings.restore_on_unblock || focus_target.is_some() {
-                restored = self.restore_owned_window(&entry.receipt).await?;
-            }
+        if let Some(entry) = previous
+            && (settings.restore_on_unblock || focus_target.is_some())
+        {
+            restored = self.restore_owned_window(&entry.receipt).await?;
         }
         if let Some(app) = focus_target.filter(|_| !close_requested) {
             match self.backend.request_close_snapshot_window(window).await {

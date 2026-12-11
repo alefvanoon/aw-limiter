@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        toolchain: ["1.87.0", stable]
+        toolchain: ["1.89.0", stable]
     env:
       CARGO_TERM_COLOR: always
     steps:

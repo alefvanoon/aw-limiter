@@ -26,6 +26,16 @@ pub enum BackendKind {
 }
 
 impl BackendKind {
+    pub const ALL: [Self; 7] = [
+        Self::Auto,
+        Self::I3,
+        Self::Sway,
+        Self::X11,
+        Self::Kde,
+        Self::Gnome,
+        Self::Hyprland,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Auto => "auto",
@@ -43,16 +53,10 @@ impl FromStr for BackendKind {
     type Err = Error;
 
     fn from_str(value: &str) -> Result<Self> {
-        match value.to_lowercase().as_str() {
-            "auto" => Ok(Self::Auto),
-            "i3" => Ok(Self::I3),
-            "sway" => Ok(Self::Sway),
-            "x11" => Ok(Self::X11),
-            "kde" => Ok(Self::Kde),
-            "gnome" => Ok(Self::Gnome),
-            "hyprland" => Ok(Self::Hyprland),
-            _ => Err(Error::Config(format!("unknown backend `{value}`"))),
-        }
+        Self::ALL
+            .into_iter()
+            .find(|backend| value.eq_ignore_ascii_case(backend.as_str()))
+            .ok_or_else(|| Error::Config(format!("unknown backend `{value}`")))
     }
 }
 

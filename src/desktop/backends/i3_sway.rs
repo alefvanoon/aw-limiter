@@ -240,15 +240,12 @@ impl DesktopBackend for I3SwayBackend {
                 if message_type & 0x8000_0000 == 0 {
                     continue;
                 }
-                if event_type == EVENT_WINDOW {
-                    if let Ok(value) = serde_json::from_slice::<Value>(&payload) {
-                        if let Some(event) = parse_window_event(&value, &session_id, &backend_name)
-                        {
-                            if sender.send(event).await.is_err() {
-                                break;
-                            }
-                        }
-                    }
+                if event_type == EVENT_WINDOW
+                    && let Ok(value) = serde_json::from_slice::<Value>(&payload)
+                    && let Some(event) = parse_window_event(&value, &session_id, &backend_name)
+                    && sender.send(event).await.is_err()
+                {
+                    break;
                 } else if event_type == EVENT_SHUTDOWN {
                     let _ = sender.send(WindowEvent::BackendDisconnected).await;
                     break;
@@ -666,17 +663,18 @@ fn collect_tree_windows(
         inherited_scratchpad || scratchpad_member(node) || workspace == Some("__i3_scratch");
     let floating = inherited_floating || node_type == "floating_con";
 
-    if matches!(node_type, "con" | "floating_con") && is_window_leaf(node) {
-        if let Some(window) = parse_node(
+    if matches!(node_type, "con" | "floating_con")
+        && is_window_leaf(node)
+        && let Some(window) = parse_node(
             node,
             session_id,
             backend_name,
             workspace,
             scratchpad,
             Some(floating),
-        )? {
-            result.push(window);
-        }
+        )?
+    {
+        result.push(window);
     }
     for key in ["nodes", "floating_nodes"] {
         if let Some(children) = node.get(key).and_then(Value::as_array) {
@@ -883,7 +881,9 @@ fn marked_window_state(mark: &str, container_id: u64) -> Option<(String, Option<
     }
     let bytes = hex
         .as_bytes()
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|chunk| u8::from_str_radix(std::str::from_utf8(chunk).ok()?, 16).ok())
         .collect::<Option<Vec<_>>>()?;
     let workspace = String::from_utf8(bytes)

@@ -454,10 +454,10 @@ fn current_icon_theme() -> Option<String> {
             }
         }
     }
-    if let Some(home) = home {
-        if let Some(theme) = read_icon_theme(&home.join(".gtkrc-2.0")) {
-            return Some(theme);
-        }
+    if let Some(home) = home
+        && let Some(theme) = read_icon_theme(&home.join(".gtkrc-2.0"))
+    {
+        return Some(theme);
     }
     None
 }

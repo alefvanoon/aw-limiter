@@ -50,9 +50,9 @@ The repository implements i3/Sway IPC, generic X11 EWMH/ICCCM, Hyprland IPC, a K
 - `activitywatch.rs`: access to AW server info, bucket metadata, and read-only usage queries. It discovers this host's window and AFK watcher buckets, aggregates active durations by app without returning titles, bypasses environment proxies, rejects redirects, and caps each streamed response at 8 MiB before JSON decoding.
 - `dashboard.rs`: versioned local Focus/daily-limit policy, atomic policy persistence, app-profile, and daemon-status schemas plus app-key validation.
 - `dashboard_server.rs`: loopback-only Axum routes, embedded static assets, same-origin/session checks, body bounds, and bounded operations submitted to the daemon event loop.
-- `timer.rs`: daemon-owned Pomodoro timer plus an untimed, count-up Focus Mode clock. Both states persist. Previously saved Focus Mode countdown sessions are kept until they finish; idle legacy countdown state migrates to the count-up timer.
+- `timer.rs`: daemon-owned Pomodoro timer plus an untimed, count-up Focus Mode clock. Both states persist. Jiff converts stored Unix-millisecond instants to local dates without relying on fixed-offset midnight arithmetic. Previously saved Focus Mode countdown sessions are kept until they finish; idle legacy countdown state migrates to the count-up timer.
 - `integrations/aw-limiter/dashboard/`: dependency-free HTML/CSS/JavaScript UI served from the daemon; browser code calls only same-origin aw-limiter routes.
-- `enforcement/budget.rs`: compares AFK-filtered AW usage with per-app daily seconds and computes the local calendar-day interval.
+- `enforcement/budget.rs`: compares AFK-filtered AW usage with per-app daily seconds and computes DST-aware local calendar-day intervals through Jiff.
 
 The standalone web app has Focus, Distractions, Activity, and Settings views. Timer commands queue to the daemon event loop. The read-only daily ActivityWatch query runs independently so a slow local server cannot stall enforcement. App icon routes accept a known catalog key and read that launcher's resolved icon path.
 

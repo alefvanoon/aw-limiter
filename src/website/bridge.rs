@@ -137,13 +137,12 @@ impl BridgeClient {
         // Browser errors can contain arbitrary text. Bound the amount retained for diagnostics.
         ack.error = ack.error.map(|error| error.chars().take(300).collect());
         let mut clients = self.clients.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(previous) = clients.get_mut(&self.id) {
-            if previous
+        if let Some(previous) = clients.get_mut(&self.id)
+            && previous
                 .as_ref()
                 .is_none_or(|old| old.revision <= ack.revision)
-            {
-                *previous = Some(ack);
-            }
+        {
+            *previous = Some(ack);
         }
     }
 }

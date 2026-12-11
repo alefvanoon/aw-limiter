@@ -8,7 +8,7 @@ use aw_limiter::{
         matcher::ApplicationMatcher,
     },
 };
-use chrono::{Local, Timelike};
+use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
 
 #[test]
 fn blocks_an_app_when_active_usage_reaches_its_daily_limit() {
@@ -66,20 +66,15 @@ fn does_not_block_when_usage_is_below_limit_or_unmatched() {
 
 #[test]
 fn budget_interval_uses_local_midnight_and_current_time() {
-    let now = Local::now();
-    let (start, end) = local_day_bounds(now).expect("local day interval should be valid");
-    let start = chrono::DateTime::parse_from_rfc3339(&start)
-        .expect("start should be RFC 3339")
-        .with_timezone(&Local);
-    let end = chrono::DateTime::parse_from_rfc3339(&end)
-        .expect("end should be RFC 3339")
-        .with_timezone(&Local);
+    let now = ZonedDateTime::now();
+    let (start, end) = local_day_bounds(&now).expect("local day interval should be valid");
+    let start = start
+        .parse::<Timestamp>()
+        .expect("start should be RFC 3339");
+    let end = end.parse::<Timestamp>().expect("end should be RFC 3339");
 
-    assert_eq!(start.date_naive(), now.date_naive());
-    assert_eq!(start.hour(), 0);
-    assert_eq!(start.minute(), 0);
-    assert_eq!(start.second(), 0);
-    assert!(end >= start);
+    assert_eq!(start, now.start_of_day().unwrap().timestamp());
+    assert_eq!(end, now.timestamp());
 }
 
 #[test]
@@ -104,10 +99,19 @@ fn budget_interval_starts_at_first_valid_local_time_when_midnight_is_skipped() {
         return;
     }
 
-    let now = chrono::DateTime::parse_from_rfc3339("2026-03-08T06:30:00Z")
+    let now = "2026-03-08T06:30:00Z"
+        .parse::<Timestamp>()
         .unwrap()
-        .with_timezone(&Local);
-    let (start, end) = local_day_bounds(now).unwrap();
-    assert_eq!(start, "2026-03-08T01:00:00-04:00");
-    assert_eq!(end, "2026-03-08T02:30:00-04:00");
+        .to_zoned_datetime(TimeZone::system());
+    let (start, end) = local_day_bounds(&now).unwrap();
+    let start = start
+        .parse::<Timestamp>()
+        .unwrap()
+        .to_zoned_datetime(TimeZone::system());
+    let end = end
+        .parse::<Timestamp>()
+        .unwrap()
+        .to_zoned_datetime(TimeZone::system());
+    assert!(start.to_string().starts_with("2026-03-08T01:00:00-04:00"));
+    assert!(end.to_string().starts_with("2026-03-08T02:30:00-04:00"));
 }

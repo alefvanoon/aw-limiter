@@ -98,7 +98,7 @@ impl GnomeBackend {
 
     async fn call_string<B>(&self, method: &str, body: &B) -> Result<String>
     where
-        B: Serialize + zbus::zvariant::DynamicType,
+        B: Serialize + zbus::wire::DynamicType,
     {
         let proxy = self.bridge_proxy().await?;
         proxy

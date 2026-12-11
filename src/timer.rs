@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use chrono::{Days, Local, NaiveDate, TimeZone};
+use jiff::{Span, Timestamp, civil::Date, tz::TimeZone};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -229,7 +229,7 @@ impl Timer {
         let timer: Self = serde_json::from_slice(&contents)?;
         timer.durations.validate()?;
         let daily_totals_valid = timer.days.iter().all(|(date, total)| {
-            NaiveDate::parse_from_str(date, "%Y-%m-%d")
+            date.parse::<Date>()
                 .is_ok_and(|parsed| parsed.to_string() == *date)
                 && total.focus_ms >= 0
         });
@@ -247,8 +247,8 @@ impl Timer {
                 deadline_ms,
             } => {
                 session_valid
-                    && Local.timestamp_millis_opt(started_ms).single().is_some()
-                    && Local.timestamp_millis_opt(deadline_ms).single().is_some()
+                    && Timestamp::from_millisecond(started_ms).is_ok()
+                    && Timestamp::from_millisecond(deadline_ms).is_ok()
                     && deadline_ms
                         .checked_sub(started_ms)
                         .is_some_and(|span| (1..=timer.session_ms).contains(&span))
@@ -271,8 +271,8 @@ impl Timer {
                 },
             ) => {
                 countdown_valid
-                    && Local.timestamp_millis_opt(started_ms).single().is_some()
-                    && Local.timestamp_millis_opt(deadline_ms).single().is_some()
+                    && Timestamp::from_millisecond(started_ms).is_ok()
+                    && Timestamp::from_millisecond(deadline_ms).is_ok()
                     && deadline_ms
                         .checked_sub(started_ms)
                         .is_some_and(|span| (1..=timer.focus_mode.session_ms).contains(&span))
@@ -284,7 +284,7 @@ impl Timer {
                     && (0..=100 * 365 * 24 * 60 * MINUTE_MS).contains(&remaining_ms)
             }
             (FocusModeKind::Timer, Interval::Running { started_ms, .. }) => {
-                stopwatch_elapsed_valid && Local.timestamp_millis_opt(started_ms).single().is_some()
+                stopwatch_elapsed_valid && Timestamp::from_millisecond(started_ms).is_ok()
             }
             (FocusModeKind::Timer, Interval::Completed) => stopwatch_elapsed_valid,
         };
@@ -594,10 +594,9 @@ impl Timer {
             started_ms,
             deadline_ms,
         } = self.interval
+            && self.mode == TimerMode::Focus
         {
-            if self.mode == TimerMode::Focus {
-                add_elapsed(&mut live_days, started_ms, now.min(deadline_ms));
-            }
+            add_elapsed(&mut live_days, started_ms, now.min(deadline_ms));
         }
         if let Interval::Running {
             started_ms,
@@ -615,7 +614,7 @@ impl Timer {
         let week: Vec<_> = (0..7)
             .rev()
             .map(|ago| {
-                let date = (today - Days::new(ago)).to_string();
+                let date = (today - Span::new().days(i64::from(ago))).to_string();
                 let stored = self.days.get(&date).copied().unwrap_or_default();
                 let live = live_days.get(&date).copied().unwrap_or_default();
                 DayView {
@@ -750,8 +749,15 @@ fn remaining(interval: Interval, idle_ms: i64, now: i64) -> i64 {
     }
 }
 
-fn local_date(ms: i64) -> NaiveDate {
-    Local.timestamp_millis_opt(ms).unwrap().date_naive()
+fn local_date(ms: i64) -> Date {
+    let timestamp = Timestamp::from_millisecond(ms).unwrap_or_else(|_| {
+        if ms.is_negative() {
+            Timestamp::MIN
+        } else {
+            Timestamp::MAX
+        }
+    });
+    timestamp.to_zoned_datetime(TimeZone::system()).date()
 }
 
 fn add_elapsed(days: &mut BTreeMap<String, DayTotal>, mut start: i64, end: i64) {
@@ -785,7 +791,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("timer.json");
         let mut timer = Timer::default();
-        let start = Local::now().timestamp_millis();
+        let start = Timestamp::now().as_millisecond();
         timer
             .apply(
                 TimerCommand::Start {
@@ -817,10 +823,13 @@ mod tests {
     #[test]
     fn midnight_splits_focus_and_early_end_does_not_count_a_completion() {
         let mut timer = Timer::default();
-        let midnight = Local
-            .with_ymd_and_hms(2026, 12, 8, 0, 0, 0)
+        let midnight = jiff::civil::date(2026, 12, 8)
+            .to_zoned_datetime(TimeZone::system())
             .unwrap()
-            .timestamp_millis();
+            .start_of_day()
+            .unwrap()
+            .timestamp()
+            .as_millisecond();
         timer
             .apply(
                 TimerCommand::Start {
@@ -851,7 +860,7 @@ mod tests {
         let path = directory.path().join("timer.json");
         let mut timer = Timer::default();
         timer.focus_mode.mode = FocusModeKind::Countdown;
-        let start = Local::now().timestamp_millis();
+        let start = Timestamp::now().as_millisecond();
         timer
             .apply(
                 TimerCommand::Configure {
@@ -894,7 +903,7 @@ mod tests {
         )
         .unwrap();
         let timer = Timer::load(&path).unwrap();
-        let view = timer.view(Local::now().timestamp_millis());
+        let view = timer.view(Timestamp::now().as_millisecond());
         assert_eq!(view.durations.focus_mode, 60);
         assert_eq!(view.focus_mode.mode, FocusModeKind::Timer);
         assert_eq!(view.focus_mode.remaining_ms, 0);
@@ -910,7 +919,7 @@ mod tests {
         )
         .unwrap();
         let timer = Timer::load(&path).unwrap();
-        let view = timer.view(Local::now().timestamp_millis());
+        let view = timer.view(Timestamp::now().as_millisecond());
         assert_eq!(view.focus_mode.mode, FocusModeKind::Timer);
         assert_eq!(view.focus_mode.phase, TimerPhase::Idle);
         assert_eq!(view.focus_mode.remaining_ms, 0);
@@ -921,7 +930,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("timer.json");
         let mut timer = Timer::default();
-        let start = Local::now().timestamp_millis();
+        let start = Timestamp::now().as_millisecond();
         timer.apply(TimerCommand::StartFocusMode, start).unwrap();
         assert_eq!(timer.view(start + 42_000).focus_mode.elapsed_ms, 42_000);
         assert_eq!(timer.focus_mode_deadline_ms(), None);
@@ -949,7 +958,7 @@ mod tests {
     #[test]
     fn focus_mode_starts_as_an_unlimited_count_up_timer() {
         let mut timer = Timer::default();
-        let start = Local::now().timestamp_millis();
+        let start = Timestamp::now().as_millisecond();
 
         timer.apply(TimerCommand::StartFocusMode, start).unwrap();
 
@@ -963,7 +972,7 @@ mod tests {
     #[test]
     fn starting_focus_mode_twice_preserves_running_session() {
         let mut timer = Timer::default();
-        let start = Local::now().timestamp_millis();
+        let start = Timestamp::now().as_millisecond();
         timer.apply(TimerCommand::StartFocusMode, start).unwrap();
 
         let repeated_start = start + 42_000;
@@ -983,7 +992,7 @@ mod tests {
     #[test]
     fn starting_focus_mode_again_while_paused_preserves_accumulated_time() {
         let mut timer = Timer::default();
-        let start = Local::now().timestamp_millis();
+        let start = Timestamp::now().as_millisecond();
         timer.apply(TimerCommand::StartFocusMode, start).unwrap();
         timer
             .apply(TimerCommand::PauseFocusMode, start + 30_000)
@@ -1007,7 +1016,7 @@ mod tests {
     fn focus_mode_can_switch_between_timer_and_countdown() {
         let select: TimerCommand =
             serde_json::from_str(r#"{"action":"select_focus_mode","mode":"countdown"}"#).unwrap();
-        let start = Local::now().timestamp_millis();
+        let start = Timestamp::now().as_millisecond();
         let mut timer = Timer::default();
         timer.apply(select, start).unwrap();
         timer.apply(TimerCommand::StartFocusMode, start).unwrap();
@@ -1021,7 +1030,7 @@ mod tests {
     fn paused_focus_mode_countdown_reports_elapsed_and_remaining_time() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("timer.json");
-        let start = Local::now().timestamp_millis();
+        let start = Timestamp::now().as_millisecond();
         let session_ms = 60 * MINUTE_MS;
         let mut timer = Timer::default();
 
@@ -1059,7 +1068,7 @@ mod tests {
 
     #[test]
     fn focus_mode_cannot_overlap_a_pomodoro_and_double_count_activity() {
-        let start = Local::now().timestamp_millis();
+        let start = Timestamp::now().as_millisecond();
         let mut timer = Timer::default();
         timer.apply(TimerCommand::StartFocusMode, start).unwrap();
         assert!(
@@ -1094,7 +1103,7 @@ mod tests {
 
     #[test]
     fn paused_focus_sessions_remain_active_until_ended() {
-        let start = Local::now().timestamp_millis();
+        let start = Timestamp::now().as_millisecond();
         let mut pomodoro = Timer::default();
         pomodoro
             .apply(
@@ -1125,7 +1134,7 @@ mod tests {
 
     #[test]
     fn focus_mode_can_run_alongside_a_break_timer() {
-        let start = Local::now().timestamp_millis();
+        let start = Timestamp::now().as_millisecond();
         let mut timer = Timer::default();
         timer
             .apply(
@@ -1146,7 +1155,7 @@ mod tests {
 
     #[test]
     fn completed_countdown_records_elapsed_focus_and_one_session() {
-        let start = Local::now().timestamp_millis();
+        let start = Timestamp::now().as_millisecond();
         let mut timer = Timer::default();
         timer
             .apply(

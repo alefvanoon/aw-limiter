@@ -15,3 +15,5 @@ cargo about generate --locked --all-features --fail --config about.toml --output
 ```
 
 The cargo-about allowlist and clarification in `about.toml` must stay aligned with the policy in `deny.toml`. Review dependency updates for maintenance, security, license compatibility, and source changes. Do not add a license exception or advisory ignore without a documented reason and a narrow package/version scope.
+
+The current runtime uses Jiff for time-zone-aware local-day boundaries, `zbus` 6 for the GNOME and KWin D-Bus bridges, and `serde_json` 1.0.157 or newer for IPC and ActivityWatch data. The declared Rust floor is 1.89, required by the selected D-Bus stack. The duplicate-version warnings reported by cargo-deny come from incompatible transitive semver requirements (including TLS, HTTP, proc-macro, and Windows-only dependencies); inspect them with `cargo tree -d` when updating the lockfile. They are warnings, not advisory or license exceptions.

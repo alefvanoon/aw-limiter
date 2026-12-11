@@ -5,7 +5,7 @@ use std::{
     path::Path,
 };
 
-use chrono::{SecondsFormat, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -267,7 +267,7 @@ pub struct DashboardStatus {
 
 impl DashboardStatus {
     pub fn timestamp_now() -> String {
-        Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)
+        format!("{:.0}", Timestamp::now())
     }
 }
 

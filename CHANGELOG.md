@@ -15,9 +15,15 @@ All notable changes to aw-limiter are documented here. This project follows [Kee
 - Release archives now include generated HTML containing the dependency license texts, alongside the crate/license inventory.
 - `aw-limiter daemon --backend KIND` for forcing a supported backend during diagnosis; automatic detection remains the default.
 
+### Changed
+
+- Replaced the unmaintained `chrono` dependency with Jiff for time-zone-aware local-day boundaries.
+- Updated `serde_json` to 1.0.157 and D-Bus integration to `zbus` 6. The minimum supported Rust version is now 1.89, matching the D-Bus stack.
+
 ### Fixed
 
 - Daily-budget monitor resets no longer clear active restrictions on every same-day rule edit, and known blocks remain enforced when ActivityWatch is unavailable.
+- Local calendar-day calculations now use Jiff's time-zone rules, including days whose midnight is skipped by a DST transition.
 - Daemon-backed desktop inspection and event watching now use the daemon's selected backend, avoiding a second desktop bridge connection; event subscriptions are bounded and close cleanly with the CLI client.
 - Daemon startup retries transient desktop IPC failures, serves stop requests while waiting for the compositor, and reports initialization to other CLI commands.
 - KDE reconnect releases the previous session-bus endpoint before acquiring it for a replacement bridge connection.
