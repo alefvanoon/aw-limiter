@@ -44,6 +44,8 @@ jobs:
         run: cargo +"${{ matrix.toolchain }}" test --locked --all-targets --all-features
 
       - name: Check timer and budget dates across time zones
+        env:
+          RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
         run: sh scripts/test-timezones.sh
 
       - name: Build release binaries
