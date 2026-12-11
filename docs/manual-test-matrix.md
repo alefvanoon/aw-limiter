@@ -29,9 +29,9 @@ For each implemented desktop, verify: `desktop detect --json`, windows and focus
 
 | Check | Status | Notes |
 |---|---|---|
-| MV3 extension manifest and service worker | Implemented, not runtime-verified | Applies top-level session DNR redirects with all-site host permission, clears rules on native-host disconnect, and retries with persistent alarm backoff |
-| Native Messaging host and per-user Brave registration | Implemented, compiled | User runs `aw-limiter browser install EXTENSION_ID`; live Brave launch/handshake still needs verification |
-| Focus website rules from dashboard to browser | Unit-tested, not runtime-verified | Rust tests cover focus/daily rule composition and streaming updates; real Brave block and unblock should be tested |
+| MV3 extension manifest and service worker | Runtime smoke-tested with isolated Brave profile | Live Brave redirected `example.com` to aw-limiter's blocked page when Focus was enabled, released it on Focus off, and removed the restriction after daemon/native-host disconnect. This environment required `--no-sandbox --no-zygote` because ordinary Brave startup failed in the zygote; verify a normal sandboxed launch before release. |
+| Native Messaging host and per-user Brave registration | Temporary registration and handshake runtime-verified | `aw-limiter browser install EXTENSION_ID` wrote the host manifest under a temporary `XDG_CONFIG_HOME`; the extension connected to the isolated daemon and exchanged rule snapshots. The actual user profile was not modified. |
+| Focus website rules from dashboard to browser | Daemon-to-browser Focus path runtime smoke-tested | A temporary Focus site policy delivered through the daemon redirected Brave to the blocked page. Focus off and daemon disconnect both removed the rule. The dashboard save path is covered separately by HTTP tests; ActivityWatch website-usage budgets still need a live threshold test. |
 | ActivityWatch Brave site time and daily limit | Bucket discovery runtime-verified; usage and enforcement pending | The local ActivityWatch 0.14.3 server returned window, AFK, and one Brave web bucket through aw-limiter. Site usage aggregation still needs a live data query and real limit test. Only a local Brave bucket is selected; generic Chromium buckets are intentionally excluded. |
 
 ## ActivityWatch policy checks

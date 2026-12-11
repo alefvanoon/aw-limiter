@@ -51,7 +51,7 @@ aw-limiter has no account system or telemetry service. It reads usage data from 
 
 ## Background
 
-ActivityWatch provides historical active-time data. aw-limiter separately applies restrictions at the desktop or browser level. The repository includes adapters for i3/Sway IPC, generic X11 EWMH/ICCCM, Hyprland IPC, KDE Plasma through a KWin script, and a GNOME Shell source prototype. The KDE, GNOME, Hyprland, Sway, generic X11, and Brave paths compile and have automated protocol tests, but still need runtime verification in their named sessions. The GNOME prototype has no supported Shell major and is omitted from release archives. Only i3 has been exercised end to end in a real desktop session.
+ActivityWatch provides historical active-time data. aw-limiter separately applies restrictions at the desktop or browser level. The repository includes adapters for i3/Sway IPC, generic X11 EWMH/ICCCM, Hyprland IPC, KDE Plasma through a KWin script, and a GNOME Shell source prototype. The KDE, GNOME, Hyprland, Sway, and generic X11 paths compile and have automated protocol tests, but still need runtime verification in their named sessions. Brave website Focus rules have been smoke-tested through the native host in an isolated profile; the test required disabling Brave's sandbox in this environment, and normal sandboxed startup plus ActivityWatch website limits remain unverified. The GNOME prototype has no supported Shell major and is omitted from release archives. i3 is the only desktop environment fully exercised end to end here.
 
 The timer, application selection, daily limits, and website selection live in aw-limiter's own web app; they are not configured in the ActivityWatch dashboard. ActivityWatch is accessed through its read-only HTTP API, which defaults to `http://localhost:5600/`.
 
@@ -212,7 +212,7 @@ An environment is marked runtime-tested only after being exercised in that deskt
 | KDE Plasma 6 (Wayland/X11) | KWin script and session D-Bus bridge implemented; compiled and protocol-tested | Runtime verification pending; install the KWin script described in [`docs/install.md`](docs/install.md) |
 | GNOME (Wayland/X11) | Source prototype and session D-Bus adapter; Rust protocol tests and JavaScript syntax check | Runtime verification pending; no installable extension or supported Shell major is shipped |
 | Hyprland | Native command/event socket adapter implemented; compiled and protocol-tested | Runtime verification pending |
-| Brave website enforcement | MV3 extension and native host implemented | Live Brave blocking not verified |
+| Brave website enforcement | MV3 extension and native host implemented | Focus block, unblock, and daemon-disconnect cleanup smoke-tested with an isolated Brave profile; normal sandboxed startup and ActivityWatch site budgets remain unverified |
 
 See the [manual test matrix](docs/manual-test-matrix.md) for detailed verification status and remaining checks. Wayland has no universal window-management API, so KDE and GNOME use desktop-specific bridges, while Sway and Hyprland use their compositor IPC.
 

@@ -26,7 +26,7 @@ as unsupported desktop operations so the CLI can return the correct exit status;
 clients treat replies from older version-1 daemons without a code as remote
 errors without mislabeling them as malformed replies.
 
-The repository implements i3/Sway IPC, generic X11 EWMH/ICCCM, Hyprland IPC, a KWin script bridge, and a GNOME Shell source prototype. The Rust adapters compile and have protocol or unit tests; the GNOME JavaScript has syntax checks. The GNOME prototype is omitted from release archives because no Shell major has been runtime-verified. i3 is the only desktop runtime-verified end to end here; the manual matrix records the pending Sway, X11, Plasma, GNOME, Hyprland, and Brave session checks. Environment detection must not mistake XWayland's `DISPLAY` for a generic X11 session when Wayland is active.
+The repository implements i3/Sway IPC, generic X11 EWMH/ICCCM, Hyprland IPC, a KWin script bridge, and a GNOME Shell source prototype. The Rust adapters compile and have protocol or unit tests; the GNOME JavaScript has syntax checks. The GNOME prototype is omitted from release archives because no Shell major has been runtime-verified. i3 is the only desktop environment fully runtime-verified here. The manual matrix records pending Sway, generic X11 window-manager, Plasma, GNOME, and Hyprland checks. Brave Focus blocking, unblock, and daemon-disconnect cleanup were smoke-tested with an isolated profile and temporary native-host registration; Brave's normal sandboxed launch and ActivityWatch site budgets remain unverified. Environment detection must not mistake XWayland's `DISPLAY` for a generic X11 session when Wayland is active.
 
 ## Module responsibilities
 
