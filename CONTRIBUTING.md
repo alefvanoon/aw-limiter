@@ -17,7 +17,7 @@ cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked --all-targets --all-features
 cargo build --locked --release --all-features --bins
 cargo deny --locked --all-features check
-node --test --test-timeout=10000 --test-force-exit --test-concurrency=1 integrations/aw-limiter/dashboard/*.test.mjs extensions/brave/*.test.mjs extensions/kwin/main.test.mjs
+sh scripts/test-web.sh
 sh scripts/test-install.sh
 ```
 

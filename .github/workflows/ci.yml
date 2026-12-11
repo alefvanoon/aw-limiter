@@ -74,7 +74,7 @@ jobs:
           find integrations/aw-limiter/dashboard extensions/brave extensions/kwin extensions/gnome -type f \( -name '*.js' -o -name '*.mjs' \) -print0 | xargs -0 -r -n1 node --check
 
       - name: Run dashboard and Brave tests
-        run: timeout 120s node --test --test-timeout=10000 --test-force-exit --test-concurrency=1 integrations/aw-limiter/dashboard/*.test.mjs extensions/brave/*.test.mjs extensions/kwin/main.test.mjs
+        run: sh scripts/test-web.sh
 
       - name: Validate extension manifests
         run: node -e "for (const path of ['extensions/brave/manifest.json', 'extensions/kwin/metadata.json', 'extensions/gnome/metadata.json']) JSON.parse(require('node:fs').readFileSync(path, 'utf8'))"

@@ -3,6 +3,12 @@
 Status: implementation direction selected by the user on 2026-12-07. This
 design replaces the ActivityWatch custom visualization proposal.
 
+**Implementation update (2026-12-11):** The manual Focus switch remains
+runtime-only and starts off after daemon restart. Pomodoro and Focus Mode
+timer sessions are a separate feature; their timer state is persisted and an
+active session is reconciled with the selected applications when the daemon
+starts.
+
 ## Intent
 
 Provide a conventional browser dashboard for aw-limiter, separate from the
@@ -23,7 +29,8 @@ not connect to ActivityWatch directly and does not receive an AW API key.
 - Continue using TOML for application aliases, backend selection, and AW
   connection details; use TOML policy values until the dashboard saves a
   policy file.
-- Keep Focus runtime state off after daemon restart.
+- Keep the explicit manual Focus switch runtime-only and off after daemon
+  restart.
 - Reuse ActivityWatch's existing active-time budget monitor and health status.
 - Keep the dashboard usable when ActivityWatch is unavailable, while reporting
   the budget monitor as unhealthy.

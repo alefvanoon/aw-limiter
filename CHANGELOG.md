@@ -10,6 +10,7 @@ All notable changes to aw-limiter are documented here. This project follows [Kee
 - X11 ownership markers and Hyprland per-instance recovery receipts restore only windows that can still be matched to an aw-limiter restriction after a daemon crash.
 - Hyprland socket IPC, KWin script/session-D-Bus, and GNOME Shell/session-D-Bus adapters with bounded events, session-scoped identifiers, and reversible window operations. Runtime verification remains pending for these desktops.
 - CI gates for the declared Rust floor, stable Clippy/format checks, dashboard and Brave tests, plus per-user install and removal scripts.
+- JavaScript test files now run in separate, time-bounded Node processes for clean cross-version exits.
 - Brave native-messaging and extension lifecycle regression coverage.
 - Brave now covers matching pages that were already open when a website rule starts, preserving the loaded page and its unsaved state.
 - Release archives now include generated HTML containing the dependency license texts, alongside the crate/license inventory.
@@ -22,6 +23,7 @@ All notable changes to aw-limiter are documented here. This project follows [Kee
 - Updated the locked Serde crates to 1.0.230 to avoid the yanked 1.0.229 release.
 - Release archives omit the GNOME Shell prototype until a specific Shell major has been runtime-tested.
 - CI checks the Rust dependency advisory, license, source, and duplicate-version policy; release verification checks archive contents, ELF architecture, and the glibc 2.35 compatibility ceiling.
+- Architecture and design notes distinguish the runtime-only manual Focus switch from persisted timer sessions and accurately describe the isolated Brave/AW runtime checks.
 
 ### Fixed
 
@@ -41,6 +43,7 @@ All notable changes to aw-limiter are documented here. This project follows [Kee
 - Chromium Native Messaging frames use the browser protocol's native-endian length prefix.
 - ActivityWatch rejects remote cleartext HTTP and no longer follows redirects with bearer credentials.
 - Persisted timer totals reject malformed dates and negative durations; timer state no longer falls back to a relative path.
+- Countdown completion coverage no longer depends on the local time of day or test host time zone.
 - Repeated short compositor disconnects increase retry delay instead of retrying at a permanent one-second interval.
 - Native-host framing rejects truncated headers and empty messages; Brave rule cleanup preserves rules outside aw-limiter's reserved ID range.
 - Paused Focus Mode countdowns now report elapsed time correctly after persistence and resume.

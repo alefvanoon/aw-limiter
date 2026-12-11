@@ -1155,7 +1155,12 @@ mod tests {
 
     #[test]
     fn completed_countdown_records_elapsed_focus_and_one_session() {
-        let start = Timestamp::now().as_millisecond();
+        // Keep the full countdown within one local day so this assertion does
+        // not depend on the machine's time zone or the time the test runs.
+        let start = "2026-12-10T12:00:00Z"
+            .parse::<Timestamp>()
+            .unwrap()
+            .as_millisecond();
         let mut timer = Timer::default();
         timer
             .apply(

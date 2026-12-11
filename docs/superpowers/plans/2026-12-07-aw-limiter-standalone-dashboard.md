@@ -16,7 +16,10 @@
 - Bind HTTP only to loopback; random port; no CORS; validate Host and Origin.
 - Require a per-daemon HttpOnly SameSite session cookie for mutating routes.
 - Limit request bodies to 64 KiB and use bounded channels.
-- Focus remains runtime-only and starts off after daemon restart.
+- The explicit manual Focus switch remains runtime-only and starts off after
+  daemon restart. Later Pomodoro and Focus Mode timer sessions persist
+  separately; see the updated [design spec](../specs/2026-12-07-aw-limiter-standalone-dashboard-design.md)
+  and [architecture](../../../ARCHITECTURE.md).
 - Keep AW history queries and usage evaluation in Rust.
 - Do not write to ActivityWatch settings or add custom-static requirements.
 

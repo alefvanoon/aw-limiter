@@ -2,6 +2,16 @@
 
 **Status:** Approved by user for implementation
 
+**Implementation update (2026-12-11):** This early design predates later
+product decisions. The explicit `aw-limiter focus on/off` switch remains
+runtime-only, while Pomodoro and Focus Mode timer sessions persist and resume
+with fresh enforcement reconciliation after daemon restart. Manual and timed
+Focus use normal window-manager close requests; they do not send process
+signals. Manual app blocks and daily budgets continue to use reversible
+hide/minimize receipts. These decisions supersede the earlier assumptions below
+that every restriction uses hide/minimize and that all Focus state is
+session-local. Independent budget reasons still compose as described here.
+
 ## Intent
 
 Add two ways to restrict configured applications through the existing desktop
@@ -25,8 +35,8 @@ release an app still blocked by Focus mode or its budget.
 - Keep restrictions continuous for new matching windows and preserve existing
   restore receipts.
 - Report Focus state and ActivityWatch monitor health explicitly.
-- Keep Focus and restriction state session-local, consistent with current
-  daemon state.
+- Keep the explicit manual Focus toggle and per-session restriction state local
+  to the daemon.
 
 ## Non-goals
 
