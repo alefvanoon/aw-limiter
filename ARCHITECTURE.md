@@ -20,6 +20,12 @@ Browser ── loopback HTTP app ───────────────�
 daemon event loop ◀── budget evaluations ── budget monitor ── ActivityWatch API
 ```
 
+Control replies include a human-readable `error` and, on new daemons, a
+machine-readable `error_code`. The optional code preserves typed failures such
+as unsupported desktop operations so the CLI can return the correct exit status;
+clients treat replies from older version-1 daemons without a code as remote
+errors without mislabeling them as malformed replies.
+
 The repository implements i3/Sway IPC, generic X11 EWMH/ICCCM, Hyprland IPC, a KWin script bridge, and a GNOME Shell source prototype. The Rust adapters compile and have protocol or unit tests; the GNOME JavaScript has syntax checks. The GNOME prototype is omitted from release archives because no Shell major has been runtime-verified. i3 is the only desktop runtime-verified end to end here; the manual matrix records the pending Sway, X11, Plasma, GNOME, Hyprland, and Brave session checks. Environment detection must not mistake XWayland's `DISPLAY` for a generic X11 session when Wayland is active.
 
 ## Module responsibilities

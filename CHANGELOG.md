@@ -23,6 +23,7 @@ All notable changes to aw-limiter are documented here. This project follows [Kee
 - Focus close requests can be retried after the user leaves and refocuses a restricted application.
 - Failed Brave rule replacements clear aw-limiter-owned stale session rules and report cleanup failures.
 - i3/Sway tree parsing retains real window leaves with missing app identifiers while continuing to exclude structural containers and title-based matching.
+- Daemon errors retain their typed kind over CLI IPC, so unsupported backend operations return the documented exit code instead of a generic protocol failure.
 
 ### Changed
 

@@ -54,6 +54,86 @@ pub struct Reply {
     pub data: Option<ReplyData>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<ReplyErrorCode>,
+}
+
+/// Machine-readable error kind for CLI behavior and diagnostics.
+///
+/// This field is optional so clients can continue to read replies from older
+/// version-1 daemons. New clients preserve valid legacy failure text as an
+/// untyped remote error.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplyErrorCode {
+    UnsupportedDesktop,
+    BackendUnavailable,
+    MissingGnomeExtension,
+    MissingKWinScript,
+    UnsupportedOperation,
+    InvalidWindowId,
+    WindowGone,
+    Config,
+    Backend,
+    DaemonUnavailable,
+    Protocol,
+    ActivityWatchUnavailable,
+    ActivityWatchResponse,
+    ActivityWatchBucketNotFound,
+    ActivityWatchBucketAmbiguous,
+    BudgetPeriod,
+    Io,
+    Remote,
+}
+
+impl From<&Error> for ReplyErrorCode {
+    fn from(error: &Error) -> Self {
+        match error {
+            Error::UnsupportedDesktop(_) => Self::UnsupportedDesktop,
+            Error::BackendUnavailable(_) => Self::BackendUnavailable,
+            Error::MissingGnomeExtension => Self::MissingGnomeExtension,
+            Error::MissingKWinScript => Self::MissingKWinScript,
+            Error::UnsupportedOperation(_) => Self::UnsupportedOperation,
+            Error::InvalidWindowId(_) => Self::InvalidWindowId,
+            Error::WindowGone(_) => Self::WindowGone,
+            Error::Config(_) => Self::Config,
+            Error::Backend(_) => Self::Backend,
+            Error::DaemonUnavailable(_) => Self::DaemonUnavailable,
+            Error::Protocol(_) => Self::Protocol,
+            Error::ActivityWatchUnavailable(_) => Self::ActivityWatchUnavailable,
+            Error::ActivityWatchResponse(_) => Self::ActivityWatchResponse,
+            Error::ActivityWatchBucketNotFound(_) => Self::ActivityWatchBucketNotFound,
+            Error::ActivityWatchBucketAmbiguous => Self::ActivityWatchBucketAmbiguous,
+            Error::BudgetPeriod(_) => Self::BudgetPeriod,
+            Error::Io(_) => Self::Io,
+            Error::Json(_) | Error::Remote(_) => Self::Remote,
+        }
+    }
+}
+
+impl ReplyErrorCode {
+    pub(crate) fn into_error(self, message: String) -> Error {
+        match self {
+            Self::UnsupportedDesktop => Error::UnsupportedDesktop(message),
+            Self::BackendUnavailable => Error::BackendUnavailable(message),
+            Self::MissingGnomeExtension => Error::MissingGnomeExtension,
+            Self::MissingKWinScript => Error::MissingKWinScript,
+            Self::UnsupportedOperation => Error::UnsupportedOperation(message),
+            Self::InvalidWindowId => Error::InvalidWindowId(message),
+            Self::WindowGone => Error::WindowGone(message),
+            Self::Config => Error::Config(message),
+            Self::Backend => Error::Backend(message),
+            Self::DaemonUnavailable => Error::DaemonUnavailable(message.into()),
+            Self::Protocol => Error::Protocol(message),
+            Self::ActivityWatchUnavailable => Error::ActivityWatchUnavailable(message),
+            Self::ActivityWatchResponse => Error::ActivityWatchResponse(message),
+            Self::ActivityWatchBucketNotFound => Error::ActivityWatchBucketNotFound(message),
+            Self::ActivityWatchBucketAmbiguous => Error::ActivityWatchBucketAmbiguous,
+            Self::BudgetPeriod => Error::BudgetPeriod(message),
+            Self::Io => Error::Io(std::io::Error::other(message)),
+            Self::Remote => Error::Remote(message),
+        }
+    }
 }
 
 impl Reply {
@@ -64,6 +144,7 @@ impl Reply {
             ok: true,
             data: Some(data),
             error: None,
+            error_code: None,
         }
     }
 
@@ -74,6 +155,18 @@ impl Reply {
             ok: false,
             data: None,
             error: Some(error.into()),
+            error_code: Some(ReplyErrorCode::Remote),
+        }
+    }
+
+    pub fn failure_with_error(id: u64, error: &Error) -> Self {
+        Self {
+            version: PROTOCOL_VERSION,
+            id,
+            ok: false,
+            data: None,
+            error: Some(error.ipc_message()),
+            error_code: Some(ReplyErrorCode::from(error)),
         }
     }
 }

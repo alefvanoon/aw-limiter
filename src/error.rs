@@ -30,6 +30,8 @@ pub enum Error {
     ActivityWatchUnavailable(String),
     #[error("invalid response from ActivityWatch: {0}")]
     ActivityWatchResponse(String),
+    #[error("{0}")]
+    Remote(String),
     #[error("ActivityWatch window bucket was not found: {0}")]
     ActivityWatchBucketNotFound(String),
     #[error(
@@ -42,6 +44,32 @@ pub enum Error {
     Io(#[from] io::Error),
     #[error("JSON error: {0}")]
     Json(#[from] serde_json::Error),
+}
+
+impl Error {
+    pub(crate) fn ipc_message(&self) -> String {
+        match self {
+            Self::UnsupportedDesktop(message)
+            | Self::BackendUnavailable(message)
+            | Self::UnsupportedOperation(message)
+            | Self::InvalidWindowId(message)
+            | Self::WindowGone(message)
+            | Self::Config(message)
+            | Self::Backend(message)
+            | Self::Protocol(message)
+            | Self::ActivityWatchUnavailable(message)
+            | Self::ActivityWatchResponse(message)
+            | Self::ActivityWatchBucketNotFound(message)
+            | Self::BudgetPeriod(message)
+            | Self::Remote(message) => message.clone(),
+            Self::MissingGnomeExtension
+            | Self::MissingKWinScript
+            | Self::ActivityWatchBucketAmbiguous => self.to_string(),
+            Self::DaemonUnavailable(path) => path.display().to_string(),
+            Self::Io(error) => error.to_string(),
+            Self::Json(error) => error.to_string(),
+        }
+    }
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

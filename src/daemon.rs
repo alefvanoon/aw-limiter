@@ -858,7 +858,7 @@ async fn handle_request(request: ServerRequest, daemon: &mut Daemon, dashboard_u
             Ok(Reply::success(id, ReplyData::Stopping))
         }
     };
-    let reply = response.unwrap_or_else(|error| Reply::failure(id, error.to_string()));
+    let reply = response.unwrap_or_else(|error| Reply::failure_with_error(id, &error));
     let _ = request.responder.send(reply);
     stop
 }

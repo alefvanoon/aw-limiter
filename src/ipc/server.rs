@@ -143,7 +143,7 @@ async fn serve_connection_inner<S: AsyncRead + AsyncWrite + Unpin>(
     let frame = match timeout(Duration::from_secs(30), read_bounded_line(&mut reader)).await {
         Ok(Ok(frame)) => frame,
         Ok(Err(error)) => {
-            let reply = Reply::failure(0, error.to_string());
+            let reply = Reply::failure_with_error(0, &error);
             write_half.write_all(&encode_reply_frame(&reply)?).await?;
             return Ok(());
         }
@@ -152,7 +152,7 @@ async fn serve_connection_inner<S: AsyncRead + AsyncWrite + Unpin>(
     let request = match decode_request_frame(&frame) {
         Ok(request) => request,
         Err(error) => {
-            let reply = Reply::failure(0, error.to_string());
+            let reply = Reply::failure_with_error(0, &error);
             write_half.write_all(&encode_reply_frame(&reply)?).await?;
             return Ok(());
         }
@@ -162,7 +162,9 @@ async fn serve_connection_inner<S: AsyncRead + AsyncWrite + Unpin>(
         crate::ipc::protocol::Command::SubscribeWebsiteRules
     ) {
         let Some(bridge) = rules else {
-            let reply = Reply::failure(request.id, "website rule subscription is unavailable");
+            let error =
+                Error::UnsupportedOperation("website rule subscription is unavailable".into());
+            let reply = Reply::failure_with_error(request.id, &error);
             write_half.write_all(&encode_reply_frame(&reply)?).await?;
             return Ok(());
         };
@@ -210,13 +212,17 @@ async fn serve_connection_inner<S: AsyncRead + AsyncWrite + Unpin>(
         .await
         .is_err()
     {
-        let reply = Reply::failure(request.id, "daemon is shutting down");
+        let error = Error::BackendUnavailable("daemon is shutting down".into());
+        let reply = Reply::failure_with_error(request.id, &error);
         write_half.write_all(&encode_reply_frame(&reply)?).await?;
         return Ok(());
     }
-    let reply = response
-        .await
-        .unwrap_or_else(|_| Reply::failure(request.id, "daemon stopped before replying"));
+    let reply = response.await.unwrap_or_else(|_| {
+        Reply::failure_with_error(
+            request.id,
+            &Error::BackendUnavailable("daemon stopped before replying".into()),
+        )
+    });
     write_half.write_all(&encode_reply_frame(&reply)?).await?;
     write_half.shutdown().await?;
     Ok(())

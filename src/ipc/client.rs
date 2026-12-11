@@ -50,11 +50,84 @@ pub async fn send_to(path: &Path, command: Command) -> Result<crate::ipc::protoc
         )));
     }
     if !reply.ok {
-        return Err(Error::Protocol(
-            reply
-                .error
-                .unwrap_or_else(|| "daemon rejected request".into()),
-        ));
+        let message = reply
+            .error
+            .unwrap_or_else(|| "daemon rejected request".into());
+        return Err(match reply.error_code {
+            Some(code) => code.into_error(message),
+            None => Error::Remote(message),
+        });
     }
     Ok(reply)
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::{
+        io::{AsyncWriteExt, BufReader},
+        net::UnixListener,
+    };
+
+    use super::*;
+    use crate::ipc::protocol::{
+        Reply, decode_request_frame, encode_reply_frame, read_bounded_line,
+    };
+
+    #[tokio::test]
+    async fn remote_unsupported_operation_keeps_its_typed_error() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("control.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let request =
+                decode_request_frame(&read_bounded_line(&mut reader).await.unwrap()).unwrap();
+            drop(reader);
+            let error = Error::UnsupportedOperation("minimize is unavailable".into());
+            let reply = Reply::failure_with_error(request.id, &error);
+            stream
+                .write_all(&encode_reply_frame(&reply).unwrap())
+                .await
+                .unwrap();
+        });
+
+        let error = send_to(&path, Command::Block { app: "chat".into() })
+            .await
+            .expect_err("daemon rejection should be returned to the CLI");
+        assert!(
+            matches!(error, Error::UnsupportedOperation(message) if message == "minimize is unavailable")
+        );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn legacy_failure_without_error_code_remains_readable() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("control.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let request =
+                decode_request_frame(&read_bounded_line(&mut reader).await.unwrap()).unwrap();
+            drop(reader);
+            let reply = serde_json::json!({
+                "version": PROTOCOL_VERSION,
+                "id": request.id,
+                "ok": false,
+                "error": "legacy daemon error"
+            });
+            stream
+                .write_all(&[serde_json::to_vec(&reply).unwrap(), vec![b'\n']].concat())
+                .await
+                .unwrap();
+        });
+
+        let error = send_to(&path, Command::PolicyStatus)
+            .await
+            .expect_err("legacy daemon rejection should remain an error");
+        assert!(matches!(error, Error::Remote(message) if message == "legacy daemon error"));
+        server.await.unwrap();
+    }
 }
