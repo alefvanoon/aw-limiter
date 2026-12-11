@@ -16,17 +16,27 @@ allow = [
     "BSD-3-Clause",
     "BSL-1.0",
     "CC0-1.0",
+    "CDLA-Permissive-2.0",
     "ISC",
     "MIT",
     "MIT-0",
     "MPL-2.0",
     "OpenSSL",
     "Unicode-3.0",
+    "Unlicense",
     "Zlib",
 ]
 
 [licenses.private]
 ignore = true
+
+[[licenses.clarify]]
+crate = "serde_urlencoded@0.7.1"
+expression = "MIT OR Apache-2.0"
+license-files = [
+    { path = "LICENSE-APACHE", hash = 0xb5518783 },
+    { path = "LICENSE-MIT", hash = 0x7178d291 },
+]
 
 [sources]
 unknown-registry = "deny"
