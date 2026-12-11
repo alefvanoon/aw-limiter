@@ -4,9 +4,9 @@ aw-limiter is a local application. It has no account system, cloud service, or t
 
 ## ActivityWatch
 
-The daemon reads application and browser usage from the configured ActivityWatch server. The default endpoint is `http://localhost:5600/`. HTTP is accepted only for localhost or an IP loopback address; remote servers must use HTTPS. The configured API key is sent as a bearer credential, and redirects are not followed.
+The daemon reads application and browser usage from the configured ActivityWatch server. The default endpoint is `http://localhost:5600/`. HTTP is accepted only for localhost or an IP loopback address; remote servers must use HTTPS. The configured API key is sent as a bearer credential, redirects are not followed, and ActivityWatch requests bypass environment proxy settings so local traffic and credentials are not sent through an HTTP proxy. Remote HTTPS servers must be directly reachable. Each response is limited to 8 MiB; oversized or malformed responses are reported as ActivityWatch errors.
 
-Usage queries use app identity, timestamps, duration, and AFK intervals to calculate daily limits. The dashboard displays aggregate usage. Website limits use hostnames and durations; page paths, titles, and query strings are not needed for enforcement.
+Usage queries use app identity, timestamps, duration, and AFK intervals to calculate daily limits. The dashboard displays aggregate usage. For website usage, aw-limiter reads ActivityWatch URL event values, including their full URLs, from the configured local API response and parses them transiently to extract hostnames and durations. It stores and displays only hostname aggregates; paths, titles, and query strings are not retained or sent to the browser bridge.
 
 Desktop backends may read window titles for the local window list and event stream. Titles do not identify applications and are not sent to ActivityWatch. The KDE and GNOME bridges omit titles from their D-Bus payloads; other backends expose them only to the local daemon, CLI, and dashboard.
 

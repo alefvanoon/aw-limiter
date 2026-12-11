@@ -33,8 +33,12 @@ All notable changes to aw-limiter are documented here. This project follows [Kee
 - Failed Brave rule replacements clear aw-limiter-owned stale session rules and report cleanup failures.
 - i3/Sway tree parsing retains real window leaves with missing app identifiers while continuing to exclude structural containers and title-based matching.
 - Daemon errors retain their typed kind over CLI IPC, so unsupported backend operations return the documented exit code instead of a generic protocol failure.
+- ActivityWatch response bodies are size-limited before JSON decoding, and its requests bypass system proxy variables so localhost usage and bearer credentials stay local.
+- Changing the configured restriction strategy now reconciles and safely migrates existing owned windows, including manual and daily-budget blocks.
+- Website rules are disabled with an explicit reconnect message when daemon status is unavailable; save confirmation remains visible after refresh.
 
 ### Changed
 
 - Release archives omit the GNOME Shell prototype until a specific Shell major has been runtime-tested.
 - Minimum supported Rust version is 1.87 to support the selected zbus 5 release used by desktop bridges.
+- CI checks the Rust dependency advisory, license, source, and duplicate-version policy; release verification checks archive contents, ELF architecture, and the glibc 2.35 compatibility ceiling.

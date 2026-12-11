@@ -192,7 +192,7 @@ The daemon keeps the timer running when the dashboard is closed. Timer, policy, 
 
 ### Focus and application limits
 
-The Pomodoro timer defaults to 25 minutes of Focus, a 5-minute Short Break, and a 15-minute Long Break. Focus Mode can count up or run a configurable countdown; either mode restricts the selected applications and websites until it is paused, reset, ended, or its countdown completes. Focus Mode and break timers can run together, while two active focus timers cannot overlap. Daily-limit restrictions run independently and remain active when Focus ends. Focus sessions, including Focus Mode elapsed time, contribute to daily and weekly focus totals.
+The Pomodoro timer defaults to 25 minutes of Focus, a 5-minute Short Break, and a 15-minute Long Break. Focus Mode can count up or run a configurable countdown; either mode restricts the selected applications and websites until it is reset, ended, or its countdown completes. Pausing stops timer progress but keeps restrictions active. Focus Mode and break timers can run together, while two active focus timers cannot overlap. Daily-limit restrictions run independently and remain active when Focus ends. Focus sessions, including Focus Mode elapsed time, contribute to daily and weekly focus totals.
 
 Application daily limits use ActivityWatch active time for the local calendar day, excluding time marked AFK. The daemon checks budgets at startup and every 60 seconds. If ActivityWatch is unavailable, it retains known budget blocks and reports the monitor state in the dashboard.
 
@@ -206,7 +206,7 @@ An environment is marked runtime-tested only after being exercised in that deskt
 
 | Environment | Implementation status | Runtime status |
 |---|---|---|
-| i3 / X11 | Implemented | Runtime-verified: window listing, focus, events, scratchpad hide and restore for tiled and floating windows |
+| i3 / X11 | Implemented | Runtime-verified: window listing, focus, events, paused Focus enforcement, and scratchpad hide/restore for tiled and floating windows |
 | Sway / Wayland | Implemented using i3-compatible IPC | Runtime verification pending |
 | Generic X11 (XFCE, Cinnamon, MATE, Openbox) | Implemented with EWMH discovery/events and ICCCM minimize/restore where supported | Compiled and unit-tested; live window-manager test pending |
 | KDE Plasma 6 (Wayland/X11) | KWin script and session D-Bus bridge implemented; compiled and protocol-tested | Script-reload ownership recovery has Rust and script-level regression tests; Plasma runtime verification is pending. Install the KWin script described in [`docs/install.md`](docs/install.md) |
@@ -275,3 +275,5 @@ Release history follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 ## License
 
 MPL-2.0 © aw-limiter contributors. See [LICENSE](LICENSE).
+
+Rust dependency security and license checks run in CI. Release archives include a generated [third-party license inventory](docs/dependencies.md).

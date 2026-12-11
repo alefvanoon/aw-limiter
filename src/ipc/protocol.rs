@@ -107,7 +107,9 @@ impl From<&Error> for ReplyErrorCode {
             Error::DaemonUnavailable(_) => Self::DaemonUnavailable,
             Error::Protocol(_) => Self::Protocol,
             Error::ActivityWatchUnavailable(_) => Self::ActivityWatchUnavailable,
-            Error::ActivityWatchResponse(_) => Self::ActivityWatchResponse,
+            Error::ActivityWatchResponse(_) | Error::ActivityWatchResponseTooLarge { .. } => {
+                Self::ActivityWatchResponse
+            }
             Error::ActivityWatchBucketNotFound(_) => Self::ActivityWatchBucketNotFound,
             Error::ActivityWatchBucketAmbiguous => Self::ActivityWatchBucketAmbiguous,
             Error::BudgetPeriod(_) => Self::BudgetPeriod,

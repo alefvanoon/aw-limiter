@@ -525,33 +525,59 @@ impl EnforcementController {
             }
         }
         if !hide_targets.is_empty() {
+            let strategy = resolve_strategy(settings.strategy, self.backend.capabilities())?;
+            let mut target_window = window.clone();
             if let Some(entry) = &previous {
+                let mut old_strategy_active = restriction_is_active(window, entry.receipt.strategy);
                 if !from_snapshot
-                    && !restriction_is_active(window, entry.receipt.strategy)
+                    && !old_strategy_active
                     && let Some(current) = self
                         .backend
                         .list_windows()
                         .await?
                         .into_iter()
                         .find(|current| current.id == *id)
-                    && restriction_is_active(&current, entry.receipt.strategy)
                 {
+                    old_strategy_active = restriction_is_active(&current, entry.receipt.strategy);
+                    if old_strategy_active {
+                        target_window = current;
+                    }
+                }
+
+                if old_strategy_active && entry.receipt.strategy == strategy {
                     if let Some(current) = self.lock_state()?.restricted_windows.get_mut(id) {
                         current.app_keys = hide_targets;
                     }
                     return Ok(false);
                 }
-                if restriction_is_active(window, entry.receipt.strategy) {
-                    if let Some(current) = self.lock_state()?.restricted_windows.get_mut(id) {
-                        current.app_keys = hide_targets;
+
+                if old_strategy_active {
+                    // A setting change must migrate the existing owned window.
+                    // Restore first so the new backend operation can capture the
+                    // original user state in its own receipt.
+                    self.restore_owned_window(&entry.receipt).await?;
+                    if from_snapshot {
+                        let Some(current) = self
+                            .backend
+                            .list_windows()
+                            .await?
+                            .into_iter()
+                            .find(|current| current.id == *id)
+                        else {
+                            return Ok(false);
+                        };
+                        target_window = current;
                     }
-                    return Ok(false);
+                } else if entry.receipt.strategy != strategy {
+                    // The user already changed this window after its old
+                    // restriction disappeared; the next receipt must preserve
+                    // that current state rather than restoring stale metadata.
+                    self.lock_state()?.restricted_windows.remove(id);
                 }
             }
-            let strategy = resolve_strategy(settings.strategy, self.backend.capabilities())?;
             let result = if from_snapshot {
                 self.backend
-                    .restrict_snapshot_window(window, strategy)
+                    .restrict_snapshot_window(&target_window, strategy)
                     .await
             } else {
                 self.backend.restrict_window(id, strategy).await

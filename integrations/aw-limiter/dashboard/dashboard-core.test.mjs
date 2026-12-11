@@ -7,6 +7,7 @@ import {
   indexWebsiteUsage,
   minutesToSeconds,
   normalizePolicy,
+  policyWriteAvailability,
   policyMatchesStatus,
   websiteHosts,
 } from './dashboard-core.mjs';
@@ -15,6 +16,15 @@ const profiles = [
   { key: 'firefox', aliases: ['Firefox', 'org.mozilla.firefox'], daily_limit_seconds: 3600 },
   { key: 'editor', aliases: ['Code'], daily_limit_seconds: null },
 ];
+
+test('policy edits require both a live daemon status and an available policy', () => {
+  assert.deepEqual(policyWriteAvailability(null, true), {
+    available: false,
+    reason: 'Daemon status is unavailable. Reload after the daemon reconnects before saving.',
+  });
+  assert.equal(policyWriteAvailability({}, false).available, false);
+  assert.deepEqual(policyWriteAvailability({}, true), {available: true, reason: ''});
+});
 
 test('website usage shown for a rule includes matching subdomains', () => {
   const index = indexWebsiteUsage([

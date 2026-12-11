@@ -4,6 +4,7 @@ use std::{
 };
 
 use aw_limiter::{
+    config::EnforcementConfig,
     desktop::backends::mock::MockBackend,
     desktop::{
         backend::{DesktopBackend, RestrictionStrategy},
@@ -31,6 +32,31 @@ fn window(id: &str, app_id: &str) -> Window {
         managed_hidden: false,
         backend_tag: None,
     }
+}
+
+#[tokio::test]
+async fn changing_strategy_migrates_an_existing_restricted_window() {
+    let backend = Arc::new(MockBackend::new(vec![window("a", "firefox")]));
+    let controller = controller(backend.clone());
+    controller.block("firefox").await.unwrap();
+
+    controller
+        .replace_enforcement_settings(EnforcementConfig {
+            strategy: RestrictionStrategy::Minimize,
+            restore_on_unblock: true,
+            restore_on_shutdown: true,
+        })
+        .unwrap();
+    controller.reconcile().await.unwrap();
+
+    let restricted = backend.list_windows().await.unwrap().remove(0);
+    assert!(!restricted.scratchpad);
+    assert_eq!(restricted.minimized, Some(true));
+
+    controller.unblock("firefox").await.unwrap();
+    let restored = backend.list_windows().await.unwrap().remove(0);
+    assert!(!restored.scratchpad);
+    assert_eq!(restored.minimized, Some(false));
 }
 
 fn matcher() -> ApplicationMatcher {

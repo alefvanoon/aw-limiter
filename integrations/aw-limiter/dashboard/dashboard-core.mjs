@@ -178,6 +178,12 @@ export function websiteEnforcementLabel(status) {
   return '';
 }
 
+export function policyWriteAvailability(status, policyAvailable) {
+  if (!status) return { available: false, reason: 'Daemon status is unavailable. Reload after the daemon reconnects before saving.' };
+  if (!policyAvailable) return { available: false, reason: 'Settings are unavailable. Reload after the daemon reconnects before saving.' };
+  return { available: true, reason: '' };
+}
+
 export function focusStartIssue(policy, status, {requireTargets = false} = {}) {
   if (!policy) return 'Distraction settings are unavailable.';
   const apps = Boolean(policy.focus_apps?.length);

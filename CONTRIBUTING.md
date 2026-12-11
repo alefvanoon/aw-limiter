@@ -6,6 +6,7 @@ Thanks for helping improve aw-limiter. Keep changes focused, preserve user data,
 
 - Rust 1.87 or newer with Cargo.
 - Node.js 22.13 or newer for dashboard, Brave, and KWin bridge tests.
+- cargo-deny 0.20.2 for dependency advisory, license, source, and version checks.
 - A Linux graphical session for desktop backend runtime checks.
 
 Build and run the automated checks from the repository root:
@@ -15,8 +16,11 @@ cargo fmt --all -- --check
 cargo clippy --all-targets --all-features -- -D warnings
 cargo test --locked --all-features
 cargo build --locked --release --bins
+cargo deny --locked --all-features check
 node --test --test-timeout=10000 --test-force-exit integrations/aw-limiter/dashboard/*.test.mjs extensions/brave/*.test.mjs extensions/kwin/main.test.mjs
 ```
+
+See [Dependency policy](docs/dependencies.md) for installing cargo-deny and generating the third-party license inventory.
 
 If a change touches shipped JavaScript, syntax-check those files with `node --check`. Run the desktop integration matrix in [`docs/manual-test-matrix.md`](docs/manual-test-matrix.md) for any backend behavior you change.
 

@@ -347,7 +347,9 @@ impl Daemon {
 
     async fn save_policy(&mut self, policy: DashboardPolicy) -> Result<DashboardPolicy> {
         let next = prepare_policy(policy, &self.catalog)?;
-        if next.settings.enforcement.strategy != self.policy.settings.enforcement.strategy {
+        let strategy_changed =
+            next.settings.enforcement.strategy != self.policy.settings.enforcement.strategy;
+        if strategy_changed {
             resolve_strategy(
                 next.settings.enforcement.strategy,
                 self.controller.backend().capabilities(),
@@ -374,6 +376,8 @@ impl Daemon {
             if let Err(error) = self.sync_focus().await {
                 warn!(%error, "saved policy, but could not fully apply active Focus rules");
             }
+        } else if strategy_changed && let Err(error) = self.controller.reconcile().await {
+            warn!(%error, "saved policy, but could not migrate active window restrictions to the new strategy");
         }
         self.publish_policy()?;
         Ok(self.policy.clone())

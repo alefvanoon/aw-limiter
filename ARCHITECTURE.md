@@ -32,7 +32,7 @@ The repository implements i3/Sway IPC, generic X11 EWMH/ICCCM, Hyprland IPC, a K
 
 - `desktop/model.rs`: opaque window IDs scoped by backend connection, normalized window metadata, and window events.
 - `desktop/backend.rs`: object-safe async interface, capabilities, reversible restriction operations, graceful close requests, and restore receipts.
-- `desktop/detection.rs`: environment hints, desktop priority, live i3/Sway IPC validation, and explicit unavailable results for unimplemented adapters.
+- `desktop/detection.rs`: environment hints, desktop priority, live i3/Sway IPC validation, and explicit unavailable results when a required desktop bridge cannot connect.
 - `desktop/backends/i3_sway.rs`: bounded i3-compatible IPC framing, tree parsing, event subscription, reversible scratchpad movement, workspace and floating-state restoration, and protocol-checked close requests.
 - `desktop/backends/x11.rs`: EWMH client discovery and focus, X property/event subscriptions, per-window ICCCM minimization checks, and receipt-based restoration.
 - `desktop/backends/hyprland.rs`: short-lived command socket requests, bounded socket2 events, session-scoped client IDs, and reversible special-workspace restrictions.
@@ -47,7 +47,7 @@ The repository implements i3/Sway IPC, generic X11 EWMH/ICCCM, Hyprland IPC, a K
 - `daemon/policy.rs` prepares dashboard rules, merges discovered app identities, and builds the application matcher and catalog view.
 - `daemon/budget_monitor.rs` queries ActivityWatch and sends an evaluation tagged with the revision of the rules it used. It has no access to the controller or desktop. Existing budget blocks survive query failures and are reset only at startup or a local-day boundary, not on ordinary same-day policy edits.
 - `cli.rs`: CLI parsing, daemon-backed desktop inspection and event streaming, direct-backend fallback when no daemon is available, daemon commands, JSON output, and diagnostics.
-- `activitywatch.rs`: access to AW server info, bucket metadata, and the read-only usage query. It discovers this host's window and AFK watcher buckets and aggregates active durations by app without returning titles.
+- `activitywatch.rs`: access to AW server info, bucket metadata, and read-only usage queries. It discovers this host's window and AFK watcher buckets, aggregates active durations by app without returning titles, bypasses environment proxies, rejects redirects, and caps each streamed response at 8 MiB before JSON decoding.
 - `dashboard.rs`: versioned local Focus/daily-limit policy, atomic policy persistence, app-profile, and daemon-status schemas plus app-key validation.
 - `dashboard_server.rs`: loopback-only Axum routes, embedded static assets, same-origin/session checks, body bounds, and bounded operations submitted to the daemon event loop.
 - `timer.rs`: daemon-owned Pomodoro timer plus an untimed, count-up Focus Mode clock. Both states persist. Previously saved Focus Mode countdown sessions are kept until they finish; idle legacy countdown state migrates to the count-up timer.
@@ -66,7 +66,7 @@ To hide a window, the backend adds an `aw-limiter` mark that encodes the origina
 
 Focus uses a separate close operation. On i3 and Sway X11/XWayland windows, aw-limiter checks `WM_PROTOCOLS` and sends `WM_DELETE_WINDOW` only when advertised; unsupported clients are left untouched. Native Sway xdg-shell windows receive Sway's `kill` command, which sends the compositor's close request. A close request is tracked once per focused period and cleared when focus leaves the window, allowing a later focus attempt to send another close request. Closing the window or removing its Focus rule also clears the request. It has no restore receipt, so unblocking does not reopen an application. An application can ignore a request or present a confirmation, and aw-limiter never signals its process.
 
-### Researched but unimplemented adapters
+### Implemented adapters and runtime limits
 
 - **Generic X11:** the x11rb adapter uses EWMH/ICCCM properties and events and reports minimize capability only when both the window manager and target window advertise support. The [EWMH specification](https://specifications.freedesktop.org/wm/latest/) does not make every operation mandatory. Runtime verification on non-i3 managers remains pending.
 - **Hyprland:** the adapter uses the compositor's request and event sockets. Restrictions move a window to an aw-limiter-owned special workspace and restore only while the window remains there; minimize is explicitly unsupported. See [Hyprland IPC](https://wiki.hypr.land/ipc/).

@@ -15,6 +15,7 @@ use crate::{
 };
 
 const API_PREFIX: &str = "api/0/";
+const MAX_RESPONSE_BODY_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct ActivityWatchClient {
@@ -85,8 +86,10 @@ impl ActivityWatchClient {
         let http = Client::builder()
             .timeout(Duration::from_secs(8))
             // ActivityWatch requests may carry a bearer key; do not follow
-            // redirects with that credential attached.
+            // redirects with that credential attached or route localhost
+            // traffic through system proxy environment variables.
             .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
             .build()
             .map_err(|error| Error::ActivityWatchUnavailable(error.to_string()))?;
         Ok(Self {
@@ -224,11 +227,7 @@ impl ActivityWatchClient {
                 "{method} {endpoint} returned HTTP {status}"
             )));
         }
-        response.json().await.map_err(|error| {
-            Error::ActivityWatchResponse(format!(
-                "{method} {endpoint} returned invalid JSON: {error}"
-            ))
-        })
+        read_bounded_json(response, method, endpoint, MAX_RESPONSE_BODY_BYTES).await
     }
 
     fn endpoint(&self, path: &str) -> Result<Url> {
@@ -240,6 +239,43 @@ impl ActivityWatchClient {
                 Error::ActivityWatchResponse(format!("could not construct API URL: {error}"))
             })
     }
+}
+
+async fn read_bounded_json<T: for<'de> Deserialize<'de>>(
+    response: reqwest::Response,
+    method: &str,
+    endpoint: &str,
+    limit_bytes: usize,
+) -> Result<T> {
+    let response_too_large = || Error::ActivityWatchResponseTooLarge {
+        endpoint: format!("{method} {endpoint}"),
+        limit_bytes,
+    };
+    if response
+        .content_length()
+        .is_some_and(|length| length > limit_bytes as u64)
+    {
+        return Err(response_too_large());
+    }
+
+    let mut response = response;
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|error| {
+        Error::ActivityWatchResponse(format!(
+            "{method} {endpoint} response body could not be read: {error}"
+        ))
+    })? {
+        if chunk.len() > limit_bytes.saturating_sub(body.len()) {
+            return Err(response_too_large());
+        }
+        body.extend_from_slice(&chunk);
+    }
+
+    serde_json::from_slice(&body).map_err(|error| {
+        Error::ActivityWatchResponse(format!(
+            "{method} {endpoint} returned invalid JSON: {error}"
+        ))
+    })
 }
 
 fn build_active_usage_query(
@@ -546,6 +582,71 @@ pub fn aggregate_app_usage(events: &[ActivityWatchEvent]) -> Vec<AppUsage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn local_http_response(response: Vec<u8>) -> reqwest::Response {
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0; 1024];
+            let _ = stream.read(&mut request).await;
+            let _ = stream.write_all(&response).await;
+        });
+        Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(format!("http://{address}/"))
+            .send()
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn rejects_declared_activitywatch_response_over_limit() {
+        let response = local_http_response(
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 17\r\nConnection: close\r\n\r\n"
+                .to_vec(),
+        )
+        .await;
+        let error = read_bounded_json::<Value>(response, "GET", "api/0/info", 16)
+            .await
+            .unwrap_err();
+
+        assert!(matches!(
+            error,
+            Error::ActivityWatchResponseTooLarge {
+                limit_bytes: 16,
+                ..
+            }
+        ));
+    }
+
+    #[tokio::test]
+    async fn rejects_chunked_activitywatch_response_over_limit() {
+        let body = "x".repeat(17);
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:X}\r\n{body}\r\n0\r\n\r\n",
+            body.len(),
+        );
+        let response = local_http_response(response.into_bytes()).await;
+        let error = read_bounded_json::<Value>(response, "GET", "api/0/query/", 16)
+            .await
+            .unwrap_err();
+
+        assert!(matches!(
+            error,
+            Error::ActivityWatchResponseTooLarge {
+                limit_bytes: 16,
+                ..
+            }
+        ));
+    }
 
     #[test]
     fn selects_only_local_brave_web_buckets() {

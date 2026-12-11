@@ -79,10 +79,27 @@ jobs:
       - name: Validate extension manifests
         run: node -e "for (const path of ['extensions/brave/manifest.json', 'extensions/kwin/metadata.json', 'extensions/gnome/metadata.json']) JSON.parse(require('node:fs').readFileSync(path, 'utf8'))"
 
+  dependencies:
+    name: Dependency security and license policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal
+
+      - name: Install cargo-deny
+        run: cargo +stable install --locked --version 0.20.2 cargo-deny
+
+      - name: Check dependency advisories, licenses, versions, and sources
+        run: cargo deny --locked --all-features check
+
   release:
     name: Publish tagged Linux release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [rust, web]
+    needs: [rust, web, dependencies]
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     permissions:
@@ -104,6 +121,11 @@ jobs:
       - name: Build release binaries
         run: cargo +stable build --locked --release --all-features --bins
 
+      - name: Install cargo-deny and generate third-party inventory
+        run: |
+          cargo +stable install --locked --version 0.20.2 cargo-deny
+          cargo deny --locked --all-features list --format tsv > THIRD_PARTY_LICENSES.tsv
+
       - name: Package Linux assets and checksums
         run: |
           package="aw-limiter-${TAG_NAME}-x86_64-unknown-linux-gnu"
@@ -111,7 +133,8 @@ jobs:
           install -m 755 target/release/aw-limiter "dist/${package}/bin/aw-limiter"
           install -m 755 target/release/aw-limiter-native-host "dist/${package}/bin/aw-limiter-native-host"
           cp README.md CHANGELOG.md LICENSE ARCHITECTURE.md SECURITY.md RELEASING.md CONTRIBUTING.md "dist/${package}/"
-          cp docs/install.md docs/privacy.md docs/manual-test-matrix.md "dist/${package}/docs/"
+          install -m 644 THIRD_PARTY_LICENSES.tsv "dist/${package}/THIRD_PARTY_LICENSES.tsv"
+          cp docs/install.md docs/privacy.md docs/manual-test-matrix.md docs/dependencies.md "dist/${package}/docs/"
           cp -R extensions/brave extensions/kwin "dist/${package}/extensions/"
           cp integrations/systemd/aw-limiter.service "dist/${package}/integrations/systemd/"
           install -m 755 scripts/uninstall.sh "dist/${package}/scripts/uninstall.sh"
@@ -125,13 +148,31 @@ jobs:
             cd dist
             sha256sum -c SHA256SUMS
             tar -tzf "${package}.tar.gz" > contents.txt
-            grep -qx "${package}/bin/aw-limiter" contents.txt
-            grep -qx "${package}/bin/aw-limiter-native-host" contents.txt
-            grep -qx "${package}/extensions/brave/manifest.json" contents.txt
-            grep -qx "${package}/extensions/kwin/contents/code/main.js" contents.txt
-            grep -qx "${package}/docs/manual-test-matrix.md" contents.txt
-            grep -qx "${package}/scripts/uninstall.sh" contents.txt
-            grep -qx "${package}/CONTRIBUTING.md" contents.txt
+            for path in \
+              bin/aw-limiter \
+              bin/aw-limiter-native-host \
+              extensions/brave/manifest.json \
+              extensions/kwin/contents/code/main.js \
+              docs/install.md \
+              docs/privacy.md \
+              docs/dependencies.md \
+              docs/manual-test-matrix.md \
+              integrations/systemd/aw-limiter.service \
+              scripts/uninstall.sh \
+              README.md LICENSE ARCHITECTURE.md SECURITY.md RELEASING.md CONTRIBUTING.md THIRD_PARTY_LICENSES.tsv
+            do
+              grep -qx "${package}/${path}" contents.txt
+            done
+            test -s "${package}/THIRD_PARTY_LICENSES.tsv"
+            for binary in ../target/release/aw-limiter ../target/release/aw-limiter-native-host; do
+              readelf -h "$binary" | grep -Eq 'Class:[[:space:]]+ELF64'
+              readelf -h "$binary" | grep -Eq 'Machine:[[:space:]]+Advanced Micro Devices X86-64'
+              required_glibc="$(readelf --version-info "$binary" | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sort -Vu | tail -n 1)"
+              if [ -n "$required_glibc" ] && [ "$(printf '%s\n' GLIBC_2.35 "$required_glibc" | sort -Vu | tail -n 1)" != GLIBC_2.35 ]; then
+                echo "$binary requires $required_glibc; archive floor is glibc 2.35" >&2
+                exit 1
+              fi
+            done
             if grep -q "^${package}/extensions/gnome/" contents.txt; then
               echo "Unverified GNOME prototype must not be included in the release archive" >&2
               exit 1

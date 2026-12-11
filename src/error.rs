@@ -30,6 +30,11 @@ pub enum Error {
     ActivityWatchUnavailable(String),
     #[error("invalid response from ActivityWatch: {0}")]
     ActivityWatchResponse(String),
+    #[error("ActivityWatch response from {endpoint} exceeded the {limit_bytes} byte limit")]
+    ActivityWatchResponseTooLarge {
+        endpoint: String,
+        limit_bytes: usize,
+    },
     #[error("{0}")]
     Remote(String),
     #[error("ActivityWatch window bucket was not found: {0}")]
@@ -64,7 +69,8 @@ impl Error {
             | Self::Remote(message) => message.clone(),
             Self::MissingGnomeExtension
             | Self::MissingKWinScript
-            | Self::ActivityWatchBucketAmbiguous => self.to_string(),
+            | Self::ActivityWatchBucketAmbiguous
+            | Self::ActivityWatchResponseTooLarge { .. } => self.to_string(),
             Self::DaemonUnavailable(path) => path.display().to_string(),
             Self::Io(error) => error.to_string(),
             Self::Json(error) => error.to_string(),

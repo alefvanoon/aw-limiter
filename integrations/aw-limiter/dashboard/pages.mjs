@@ -1,4 +1,4 @@
-import { applyAppEdits, applySiteEdits, focusStartIssue, indexWebsiteUsage, normalizePolicy, websiteEnforcementLabel, websiteHosts } from './dashboard-core.mjs';
+import { applyAppEdits, applySiteEdits, focusStartIssue, indexWebsiteUsage, normalizePolicy, policyWriteAvailability, websiteEnforcementLabel, websiteHosts } from './dashboard-core.mjs';
 
 const filters = ['All', 'Running', 'Selected', 'Restricted'];
 const timerFields = [['focus', 'Focus'], ['short_break', 'Short break'], ['long_break', 'Long break'], ['focus_mode', 'Focus countdown']];
@@ -123,6 +123,7 @@ export function createPages({ distractions, settings, api, refresh, navigate }) 
   const addedSites = new Set();
   const siteEdits = new Map();
   const siteRows = new Map();
+  const siteAddForm = app('#site-add-form');
   const siteList = app('#site-rows');
   const siteMessage = app('#site-message');
   const saveSites = app('#save-sites');
@@ -165,6 +166,10 @@ export function createPages({ distractions, settings, api, refresh, navigate }) 
 
   function renderSites() {
     if (!policy) { saveSites.disabled = true; return; }
+    const writeAvailability = policyWriteAvailability(status, policyAvailable);
+    for (const control of siteAddForm.querySelectorAll('input, button')) {
+      control.disabled = applying || !writeAvailability.available;
+    }
     const selected = new Set(policy.focus_sites ?? []);
     const blocked = new Set(status?.website_budget_blocked ?? []);
     const hosts = websiteHosts(websiteUsage?.sites ?? [], selected, policy.daily_site_limits ?? {}, addedSites, siteEdits);
@@ -181,7 +186,7 @@ export function createPages({ distractions, settings, api, refresh, navigate }) 
       const minutes = draft?.limitMinutes ?? (limit ? String(limit / 60) : '');
       const used = websiteUsageIndex.get(host) ?? 0;
       row.toggle.checked = draft?.focus ?? selected.has(host);
-      row.toggle.disabled = row.input.disabled = applying || !policyAvailable;
+      row.toggle.disabled = row.input.disabled = applying || !writeAvailability.available;
       row.input.setAttribute('aria-invalid', String(Boolean(draft?.invalid)));
       if (row.input.value !== minutes && document.activeElement !== row.input) row.input.value = minutes;
       const detail = [websiteUsage?.available ? `${Math.floor(used / 60)} min today` : 'No ActivityWatch data'];
@@ -193,9 +198,9 @@ export function createPages({ distractions, settings, api, refresh, navigate }) 
       if (row.usage.textContent !== label) row.usage.textContent = label;
       if (siteList.children[index] !== row.node) siteList.insertBefore(row.node, siteList.children[index] ?? null);
     }
-    message(app('#site-bridge'), status ? bridgeIssue || 'Brave website rules are up to date.' : 'Brave status unavailable.', status?.website_enforcement?.state === 'failed');
+    message(app('#site-bridge'), writeAvailability.reason || bridgeIssue || 'Brave website rules are up to date.', !writeAvailability.available || status?.website_enforcement?.state === 'failed');
     message(app('#site-source'), websiteUsage?.available ? 'ActivityWatch Brave foreground time, excluding time away.' : websiteUsage?.error || 'Loading websites from ActivityWatch…');
-    saveSites.disabled = !siteEdits.size || applying || !policyAvailable || [...siteEdits.values()].some(draft => draft.invalid) || Boolean(reviewRequired.get('sites')?.size);
+    saveSites.disabled = !siteEdits.size || applying || !writeAvailability.available || [...siteEdits.values()].some(draft => draft.invalid) || Boolean(reviewRequired.get('sites')?.size);
   }
 
   async function loadWebsites() {
@@ -498,7 +503,8 @@ export function createPages({ distractions, settings, api, refresh, navigate }) 
     event.preventDefault();
     const input = app('#site-host');
     try {
-      if (!policyAvailable) throw new Error('Website settings are unavailable.');
+      const writeAvailability = policyWriteAvailability(status, policyAvailable);
+      if (!writeAvailability.available) throw new Error(writeAvailability.reason);
       const [host] = normalizePolicy({version: 1, focus_sites: [input.value]}, []).focus_sites;
       if (!siteRows.has(host)) addedSites.add(host);
       input.value = '';
@@ -510,12 +516,13 @@ export function createPages({ distractions, settings, api, refresh, navigate }) 
   saveSites.addEventListener('click', () => policyAction(siteMessage, async () => {
     const next = normalizePolicy(applySiteEdits(policy, siteEdits), status.app_profiles);
     await putPolicy('sites', next, Boolean(policy.retain_api_key));
-    siteEdits.clear(); message(siteMessage, 'Website rules saved.'); await refresh();
+    siteEdits.clear(); await refresh(); message(siteMessage, 'Website rules saved.');
   }));
 
   async function policyAction(target, action) {
-    if (applying || !status || !policyAvailable || !policy) {
-      if (!policyAvailable) message(target, 'Settings are unavailable. Reload after the daemon reconnects before saving.', true);
+    const writeAvailability = policyWriteAvailability(status, policyAvailable);
+    if (applying || !writeAvailability.available || !policy) {
+      if (!applying) message(target, writeAvailability.reason || 'Settings are unavailable. Reload after the daemon reconnects before saving.', true);
       return;
     }
     applying = true;
