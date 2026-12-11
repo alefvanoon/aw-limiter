@@ -196,7 +196,7 @@ jobs:
             test -s "${package}/THIRD_PARTY_NOTICES.html"
             grep -q 'Permission is hereby granted, free of charge' "${package}/THIRD_PARTY_NOTICES.html"
             grep -q 'TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION' "${package}/THIRD_PARTY_NOTICES.html"
-            if find "${package}/extensions" -name '*.test.mjs' -print -quit | grep -q .; then
+            if grep -qE "^${package}/extensions/.*\.test\.mjs$" contents.txt; then
               echo "Development test files must not be included in the release archive" >&2
               exit 1
             fi
