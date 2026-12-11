@@ -41,7 +41,7 @@ The daemon requires no root privileges. Its control socket is scoped to the curr
 
 ActivityWatch API keys are sent to loopback endpoints over HTTP or to remote endpoints only over HTTPS. The client rejects remote HTTP endpoints and does not follow redirects.
 
-The Brave extension receives hostnames and restriction reasons over Chromium Native Messaging; it does not send page URLs or titles to the daemon. To redirect arbitrary configured domains, the extension requests access to all sites. Focus and daily-limit rules only affect top-level navigations in Brave profiles where the extension is enabled.
+The Brave extension receives restriction rules over Chromium Native Messaging. It checks open tab hostnames locally and sends only matching hostnames to its own content script; unblocked tabs receive only an unblock signal. Full page URLs, titles, and page contents are not sent to the daemon. The extension requests access to all sites and the scripting permission so it can cover matching pages that were already open when a rule starts. Focus and daily-limit rules apply only in Brave profiles where the extension is enabled. If a matching tab cannot be covered (for example, because Brave denies script injection), the daemon reports the failure while new top-level navigations remain blocked; close or refresh the affected tab after resolving the extension issue.
 
 See [SECURITY.md](SECURITY.md) for private vulnerability reporting and [`docs/privacy.md`](docs/privacy.md) for the data flow.
 
@@ -64,7 +64,7 @@ The timer, application selection, daily limits, and website selection live in aw
 - i3/Sway, Hyprland, generic EWMH X11, or KDE Plasma with the KWin bridge for window discovery and enforcement. The GNOME Shell bridge is a source prototype and is not included in release archives; GNOME Wayland remains unsupported until a Shell major is runtime-verified and listed in its extension metadata.
 - ActivityWatch for application daily limits and site usage limits.
 - Brave for website enforcement.
-- ActivityWatch's browser extension and the aw-limiter extension for website time limits and blocking.
+- The aw-limiter Brave extension for website blocking. ActivityWatch's browser extension is needed only for website usage history and daily site limits.
 
 The daemon has no graphical-toolkit dependency. The dashboard is served locally by the daemon.
 
@@ -196,7 +196,7 @@ The Pomodoro timer defaults to 25 minutes of Focus, a 5-minute Short Break, and 
 
 Application daily limits use ActivityWatch active time for the local calendar day, excluding time marked AFK. The daemon checks budgets at startup and every 60 seconds. If ActivityWatch is unavailable, it retains known budget blocks and reports the monitor state in the dashboard.
 
-Website Focus rules apply during Pomodoro Focus and Focus Mode. Daily site limits use foreground Brave time and exclude AFK periods. A configured domain includes its subdomains. aw-limiter stores hostnames and durations, not browsing paths, titles, or query strings.
+Website Focus rules apply during Pomodoro Focus and Focus Mode. When a restriction starts, the Brave extension locally checks open tab hostnames and covers matching pages with a blocking overlay; the page stays loaded so in-progress work is preserved. Daily site limits use foreground Brave time and exclude AFK periods. A configured domain includes its subdomains. aw-limiter stores hostnames and durations, not browsing paths, titles, or query strings.
 
 i3/Sway manual and daily-limit restrictions move windows to the compositor scratchpad and restore windows that aw-limiter moved. Focus requests a normal window close so the application can save work or ask for confirmation. aw-limiter does not send process signals; an application may decline the close request or keep background processes running.
 
@@ -212,7 +212,7 @@ An environment is marked runtime-tested only after being exercised in that deskt
 | KDE Plasma 6 (Wayland/X11) | KWin script and session D-Bus bridge implemented; compiled and protocol-tested | Script-reload ownership recovery has Rust and script-level regression tests; Plasma runtime verification is pending. Install the KWin script described in [`docs/install.md`](docs/install.md) |
 | GNOME (Wayland/X11) | Source prototype and session D-Bus adapter; Rust protocol tests and JavaScript syntax check | Runtime verification pending; no installable extension or supported Shell major is shipped |
 | Hyprland | Native command/event socket adapter implemented; compiled and protocol-tested | Runtime verification pending |
-| Brave website enforcement | MV3 extension and native host implemented | Focus block, unblock, daemon-disconnect cleanup, and a live ActivityWatch daily-limit redirect smoke-tested with isolated profiles; ordinary sandboxed Brave startup remains unverified |
+| Brave website enforcement | MV3 extension and native host implemented | Focus block, unblock, daemon-disconnect cleanup, and a live ActivityWatch daily-limit redirect smoke-tested with isolated profiles. Already-open page overlays have automated coverage but still need a live Brave smoke test; ordinary sandboxed Brave startup remains unverified. |
 
 See the [manual test matrix](docs/manual-test-matrix.md) for detailed verification status and remaining checks. Wayland has no universal window-management API, so KDE and GNOME use desktop-specific bridges, while Sway and Hyprland use their compositor IPC.
 
@@ -225,6 +225,7 @@ The daemon uses `$XDG_RUNTIME_DIR/aw-limiter/control.sock` for local IPC and hol
 ## Troubleshooting
 
 - **Backend unavailable:** run `aw-limiter desktop detect --json` and confirm `I3SOCK` or `SWAYSOCK` points to a live compositor IPC socket.
+- **Daemon is initializing:** it retries transient compositor startup errors with backoff capped at 30 seconds. `aw-limiter stop` remains available during the wait; other commands report that initialization is in progress.
 - **Daemon unavailable:** start `aw-limiter daemon` from the graphical session, then retry the CLI command.
 - **The daemon cannot decode a desktop command:** stop the old daemon and restart `aw-limiter daemon` after upgrading the CLI.
 - **Dashboard unavailable:** run `aw-limiter dashboard` to retrieve its current URL; the port changes when the daemon restarts.
@@ -262,7 +263,7 @@ The project follows public interfaces and documentation from [ActivityWatch](htt
 
 ## Contributing
 
-Bug reports, questions, and pull requests are welcome through the issue tracker and contribution process of the repository hosting this checkout. Please include the desktop session, protocol, relevant `aw-limiter doctor` output, and steps to reproduce. Do not include ActivityWatch API keys, browsing URLs, or other private data in reports.
+Bug reports, questions, and pull requests are welcome through the [aw-limiter issue tracker](https://github.com/alefvanoon/aw-limiter/issues) and the contribution process in this repository. Please include the desktop session, protocol, relevant `aw-limiter doctor` output, and steps to reproduce. Do not include ActivityWatch API keys, browsing URLs, or other private data in reports.
 
 Keep compatibility claims tied to the [manual test matrix](docs/manual-test-matrix.md), run the relevant checks from [Development](#development), and document desktop-specific behavior when changing an adapter. Changes to restriction behavior should preserve user data and use normal close requests where possible.
 
@@ -276,4 +277,4 @@ Release history follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 
 MPL-2.0 © aw-limiter contributors. See [LICENSE](LICENSE).
 
-Rust dependency security and license checks run in CI. Release archives include a generated [third-party license inventory](docs/dependencies.md).
+Rust dependency security and license checks run in CI. Release archives include a generated [third-party dependency inventory and license texts](docs/dependencies.md).

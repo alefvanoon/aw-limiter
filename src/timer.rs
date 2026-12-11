@@ -410,6 +410,10 @@ impl Timer {
             } if focus_mode_active => Err(Error::Config(
                 "end Focus Mode before starting a Pomodoro session".into(),
             )),
+            TimerCommand::StartFocusMode if focus_mode_active => Err(Error::Config(
+                "Focus Mode is already active; resume it if paused or end it before starting again"
+                    .into(),
+            )),
             TimerCommand::StartFocusMode if active && self.mode == TimerMode::Focus => Err(
                 Error::Config("end the Pomodoro session before starting Focus Mode".into()),
             ),
@@ -954,6 +958,49 @@ mod tests {
         assert_eq!(view.phase, TimerPhase::Running);
         assert_eq!(view.elapsed_ms, 90_000);
         assert_eq!(timer.focus_mode_deadline_ms(), None);
+    }
+
+    #[test]
+    fn starting_focus_mode_twice_preserves_running_session() {
+        let mut timer = Timer::default();
+        let start = Local::now().timestamp_millis();
+        timer.apply(TimerCommand::StartFocusMode, start).unwrap();
+
+        let repeated_start = start + 42_000;
+        assert!(
+            timer
+                .apply(TimerCommand::StartFocusMode, repeated_start)
+                .is_err()
+        );
+
+        let view = timer.view(repeated_start);
+        assert_eq!(view.focus_mode.phase, TimerPhase::Running);
+        assert_eq!(view.focus_mode.elapsed_ms, 42_000);
+        assert_eq!(view.today.focus_seconds, 42);
+        assert!(timer.focusing());
+    }
+
+    #[test]
+    fn starting_focus_mode_again_while_paused_preserves_accumulated_time() {
+        let mut timer = Timer::default();
+        let start = Local::now().timestamp_millis();
+        timer.apply(TimerCommand::StartFocusMode, start).unwrap();
+        timer
+            .apply(TimerCommand::PauseFocusMode, start + 30_000)
+            .unwrap();
+
+        let repeated_start = start + 120_000;
+        assert!(
+            timer
+                .apply(TimerCommand::StartFocusMode, repeated_start)
+                .is_err()
+        );
+
+        let view = timer.view(repeated_start).focus_mode;
+        assert_eq!(view.phase, TimerPhase::Paused);
+        assert_eq!(view.elapsed_ms, 30_000);
+        assert_eq!(timer.view(repeated_start).today.focus_seconds, 30);
+        assert!(timer.focusing());
     }
 
     #[test]

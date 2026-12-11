@@ -4,10 +4,33 @@ import test from 'node:test';
 import vm from 'node:vm';
 
 const source = await readFile(new URL('./service-worker.js', import.meta.url), 'utf8');
+const manifest = JSON.parse(await readFile(new URL('./manifest.json', import.meta.url), 'utf8'));
 
-async function loadWorker({connectError = false, updateError = false, rejectAddRules = false, initialRules = []} = {}) {
-  const calls = {alarms: [], updates: [], messages: [], listeners: {}};
+test('declares the permissions and content script needed for open-tab enforcement', () => {
+  assert.ok(manifest.permissions.includes('scripting'));
+  assert.deepEqual(manifest.content_scripts, [{
+    matches: ['<all_urls>'],
+    js: ['content-script.js'],
+    run_at: 'document_start',
+  }]);
+});
+
+async function loadWorker({
+  connectError = false,
+  updateError = false,
+  rejectAddRules = false,
+  initialRules = [],
+  openTabs = [],
+  missingReceiverTabIds = [],
+  scriptError = false,
+  tabMessageDelayMs = 0,
+} = {}) {
+  const calls = {alarms: [], updates: [], messages: [], tabMessages: [], tabQueries: [], scriptInjections: [], listeners: {}};
   let sessionRules = structuredClone(initialRules);
+  const injectedTabs = new Set();
+  const tabs = structuredClone(openTabs);
+  let inFlightTabMessages = 0;
+  let maxInFlightTabMessages = 0;
   const port = {
     onMessage: {addListener: (listener) => { calls.listeners.message = listener; }},
     onDisconnect: {addListener: (listener) => { calls.listeners.disconnect = listener; }},
@@ -30,6 +53,36 @@ async function loadWorker({connectError = false, updateError = false, rejectAddR
         sessionRules.push(...structuredClone(update.addRules));
       },
     },
+    tabs: {
+      query: async (filter) => {
+        calls.tabQueries.push(structuredClone(filter));
+        return structuredClone(tabs.filter((tab) => /^https?:/.test(tab.url ?? '')));
+      },
+      sendMessage: async (tabId, message) => {
+        calls.tabMessages.push({tabId, message: structuredClone(message)});
+        inFlightTabMessages += 1;
+        maxInFlightTabMessages = Math.max(maxInFlightTabMessages, inFlightTabMessages);
+        try {
+          if (tabMessageDelayMs > 0) {
+            await new Promise((resolve) => setTimeout(resolve, tabMessageDelayMs));
+          }
+          if (missingReceiverTabIds.includes(tabId) && !injectedTabs.has(tabId)) {
+            throw new Error('Could not establish connection. Receiving end does not exist.');
+          }
+        } finally {
+          inFlightTabMessages -= 1;
+        }
+      },
+      get: async (tabId) => structuredClone(tabs.find((tab) => tab.id === tabId) ?? null),
+      onUpdated: {addListener: (listener) => { calls.listeners.updated = listener; }},
+    },
+    scripting: {
+      executeScript: async (details) => {
+        calls.scriptInjections.push(structuredClone(details));
+        if (scriptError) throw new Error('script injection denied');
+        injectedTabs.add(details.target.tabId);
+      },
+    },
     runtime: {
       lastError: undefined,
       connectNative: () => {
@@ -40,10 +93,23 @@ async function loadWorker({connectError = false, updateError = false, rejectAddR
       onInstalled: {addListener: () => {}},
     },
   };
-  const context = vm.createContext({chrome, console: {error() {}, warn() {}}});
+  const context = vm.createContext({chrome, URL, console: {error() {}, warn() {}}});
   vm.runInContext(source, context);
   await new Promise((resolve) => setTimeout(resolve, 0));
-  return {calls, port, sessionRules: () => structuredClone(sessionRules)};
+  return {
+    calls,
+    port,
+    sessionRules: () => structuredClone(sessionRules),
+    maxInFlightTabMessages: () => maxInFlightTabMessages,
+  };
+}
+
+async function waitFor(predicate) {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+  assert.fail('timed out waiting for browser bridge operation');
 }
 
 test('acknowledges rules after Brave applies them', async () => {
@@ -58,6 +124,89 @@ test('acknowledges rules after Brave applies them', async () => {
   assert.equal(calls.updates.length, 1);
   assert.equal(calls.updates[0].addRules[0].condition.urlFilter, '||example.org^');
   assert.deepEqual(JSON.parse(JSON.stringify(calls.messages.at(-1))), {version: 1, revision: 3, error: null});
+});
+
+test('covers already-open matching pages, including subdomains, without sending page URLs', async () => {
+  const {calls} = await loadWorker({openTabs: [
+    {id: 11, url: 'https://example.org/form?draft=private'},
+    {id: 12, url: 'https://docs.example.org/read'},
+    {id: 13, url: 'https://notexample.org/'},
+  ]});
+  calls.listeners.message({version: 1, revision: 6, rules: [{host: 'example.org'}]});
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  assert.deepEqual(calls.tabQueries[0].url, ['http://*/*', 'https://*/*']);
+  assert.deepEqual(
+    calls.tabMessages.map(({tabId, message}) => [tabId, message.blocked, message.hostname]),
+    [
+      [11, true, 'example.org'],
+      [12, true, 'docs.example.org'],
+      [13, false, undefined],
+    ],
+  );
+  assert.ok(calls.tabMessages.every(({message}) => !JSON.stringify(message).includes('/form?draft=private')));
+  assert.equal(Object.hasOwn(calls.tabMessages[2].message, 'hostname'), false);
+  assert.equal(calls.messages.at(-1).error, null);
+});
+
+test('bounds concurrent work while reconciling many open tabs', async () => {
+  const openTabs = Array.from({length: 41}, (_, index) => ({
+    id: index + 1,
+    url: `https://site-${index}.example.org/`,
+  }));
+  const {calls, maxInFlightTabMessages} = await loadWorker({openTabs, tabMessageDelayMs: 2});
+  calls.listeners.message({version: 1, revision: 61, rules: [{host: 'example.org'}]});
+  await waitFor(() => calls.messages.length === 2);
+
+  assert.equal(calls.tabMessages.length, openTabs.length);
+  assert.ok(maxInFlightTabMessages() > 1);
+  assert.ok(maxInFlightTabMessages() <= 16);
+  assert.equal(calls.messages.at(-1).error, null);
+});
+
+test('injects the blocker into an existing tab without a content script', async () => {
+  const {calls} = await loadWorker({
+    openTabs: [{id: 21, url: 'https://example.org/already-open'}],
+    missingReceiverTabIds: [21],
+  });
+  calls.listeners.message({version: 1, revision: 7, rules: [{host: 'example.org'}]});
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  assert.deepEqual(calls.scriptInjections, [{
+    target: {tabId: 21, frameIds: [0]},
+    files: ['content-script.js'],
+  }]);
+  assert.equal(calls.tabMessages.length, 2);
+  assert.equal(calls.tabMessages.at(-1).message.blocked, true);
+  assert.equal(calls.messages.at(-1).error, null);
+});
+
+test('reapplies current policy when a tab finishes navigating', async () => {
+  const {calls} = await loadWorker();
+  calls.listeners.message({version: 1, revision: 9, rules: [{host: 'example.org'}]});
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  calls.listeners.updated(51, {status: 'complete'}, {url: 'https://docs.example.org/new'});
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  assert.equal(calls.tabMessages.at(-1).tabId, 51);
+  assert.equal(calls.tabMessages.at(-1).message.blocked, true);
+  assert.equal(calls.tabMessages.at(-1).message.hostname, 'docs.example.org');
+});
+
+test('reports an existing restricted page that cannot be covered', async () => {
+  const {calls, sessionRules} = await loadWorker({
+    openTabs: [{id: 31, url: 'https://example.org/already-open'}],
+    missingReceiverTabIds: [31],
+    scriptError: true,
+  });
+  calls.listeners.message({version: 1, revision: 8, rules: [{host: 'example.org'}]});
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  assert.equal(calls.messages.at(-1).revision, 8);
+  assert.match(calls.messages.at(-1).error, /already-open restricted site tab/);
+  assert.equal(sessionRules()[0].condition.urlFilter, '||example.org^');
+  assert.equal(calls.updates.length, 1);
 });
 
 test('reports DNR failures to the daemon', async () => {
@@ -131,6 +280,7 @@ test('rejects malformed rules and clears prior restrictions', async () => {
 
 test('disconnect clears only aw-limiter rules and schedules reconnect', async () => {
   const {calls} = await loadWorker({
+    openTabs: [{id: 41, url: 'https://example.org/already-open'}],
     initialRules: [
       {id: 42, action: {type: 'block'}},
       {id: 10001, action: {type: 'redirect'}},
@@ -144,6 +294,7 @@ test('disconnect clears only aw-limiter rules and schedules reconnect', async ()
     [10001],
   );
   assert.deepEqual(JSON.parse(JSON.stringify(calls.updates[0].addRules)), []);
+  assert.equal(calls.tabMessages.at(-1).message.blocked, false);
   assert.ok(calls.alarms.some(([action, name]) => action === 'create' && name === 'aw-limiter-reconnect'));
 });
 

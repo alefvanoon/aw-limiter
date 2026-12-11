@@ -126,6 +126,45 @@ pub async fn serve_connection(
     serve_connection_inner(stream, requests, None, None).await
 }
 
+/// Serve control requests while the daemon is waiting for its desktop backend.
+/// `Stop` is acknowledged immediately; all other commands receive an explicit
+/// initializing error instead of connecting to an unserviced socket.
+pub async fn serve_startup_connection<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: S,
+) -> Result<bool> {
+    let (read_half, mut write_half) = split(stream);
+    let mut reader = tokio::io::BufReader::new(read_half);
+    let frame = match timeout(Duration::from_secs(30), read_bounded_line(&mut reader)).await {
+        Ok(Ok(frame)) => frame,
+        Ok(Err(error)) => {
+            let reply = Reply::failure_with_error(0, &error);
+            write_half.write_all(&encode_reply_frame(&reply)?).await?;
+            return Ok(false);
+        }
+        Err(_) => return Ok(false),
+    };
+    let request = match decode_request_frame(&frame) {
+        Ok(request) => request,
+        Err(error) => {
+            let reply = Reply::failure_with_error(0, &error);
+            write_half.write_all(&encode_reply_frame(&reply)?).await?;
+            return Ok(false);
+        }
+    };
+    let stopping = matches!(request.command, Command::Stop);
+    let reply = if stopping {
+        Reply::success(request.id, ReplyData::Stopping)
+    } else {
+        Reply::failure_with_error(
+            request.id,
+            &Error::BackendUnavailable("daemon is initializing its desktop backend".into()),
+        )
+    };
+    write_half.write_all(&encode_reply_frame(&reply)?).await?;
+    write_half.shutdown().await?;
+    Ok(stopping)
+}
+
 pub async fn serve_connection_with_site_rules<S: AsyncRead + AsyncWrite + Unpin>(
     stream: S,
     requests: mpsc::Sender<ServerRequest>,
@@ -325,6 +364,43 @@ mod tests {
         let frame = encode_website_rule_frame(&maximum_legal_website_snapshot()).unwrap();
         assert!(frame.len() <= MAX_MESSAGE_BYTES + 1);
         assert!(frame[..frame.len() - 1].len() <= MAX_MESSAGE_BYTES);
+    }
+
+    #[tokio::test]
+    async fn startup_ipc_acknowledges_stop_and_rejects_other_commands_as_initializing() {
+        let (mut client, server) = tokio::io::duplex(1024);
+        let task = tokio::spawn(serve_startup_connection(server));
+        let request = Request {
+            version: PROTOCOL_VERSION,
+            id: 17,
+            command: Command::Stop,
+        };
+        client
+            .write_all(&encode_request_frame(&request).unwrap())
+            .await
+            .unwrap();
+        let reply = decode_reply_frame(&read_bounded_line(&mut client).await.unwrap()).unwrap();
+        assert!(reply.ok);
+        assert_eq!(reply.id, request.id);
+        assert!(matches!(reply.data, Some(ReplyData::Stopping)));
+        assert!(task.await.unwrap().unwrap());
+
+        let (mut client, server) = tokio::io::duplex(1024);
+        let task = tokio::spawn(serve_startup_connection(server));
+        let request = Request {
+            version: PROTOCOL_VERSION,
+            id: 18,
+            command: Command::Status,
+        };
+        client
+            .write_all(&encode_request_frame(&request).unwrap())
+            .await
+            .unwrap();
+        let reply = decode_reply_frame(&read_bounded_line(&mut client).await.unwrap()).unwrap();
+        assert!(!reply.ok);
+        assert_eq!(reply.id, request.id);
+        assert!(reply.error.unwrap().contains("initializing"));
+        assert!(!task.await.unwrap().unwrap());
     }
 
     #[test]

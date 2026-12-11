@@ -22,7 +22,7 @@ The control socket and dashboard are local to the current user session. The dash
 
 ## Brave
 
-Domain enforcement requires the Brave extension to inspect top-level navigation hostnames. The extension forwards the hostname and an enforcement reason to the local native messaging host. It does not forward page titles, paths, or query strings. The extension requests broad host access so that a user can add arbitrary domains; users can inspect or remove that permission in Brave's extension settings.
+The Brave extension receives restriction rules from the local daemon over Native Messaging. It reads open HTTP(S) tab URLs locally to compare hostnames against those rules. For a matching tab, it sends only the hostname and blocked state to its own content script; other tabs receive only an unblock signal. The script covers an already-loaded matching page without navigating away. Full URLs, titles, page contents, and browsing history are not sent to the daemon. The extension requests broad host access and the scripting permission so it can enforce arbitrary domains and cover matching pages that were already open when a rule starts; users can inspect or remove those permissions in Brave's extension settings.
 
 ## Logs and support reports
 

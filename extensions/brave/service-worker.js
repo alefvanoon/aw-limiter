@@ -1,8 +1,10 @@
 const HOST = 'org.aw_limiter';
 const RULE_ID_START = 10000;
 const RULE_ID_END = RULE_ID_START + 5000;
+const TAB_RECONCILE_CONCURRENCY = 16;
 let port;
 let updates = Promise.resolve();
+let activeRules = [];
 let reconnectDelayMinutes = 0.5;
 
 async function replaceRules(addRules) {
@@ -26,12 +28,69 @@ function rulesFor(snapshot) {
     const host = typeof rule.host === 'string' ? rule.host.toLowerCase() : '';
     if (!/^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/.test(host)) return [];
     return [{
-      id: RULE_ID_START + index,
-      priority: 1,
-      action: { type: 'redirect', redirect: { extensionPath: '/blocked.html' } },
-      condition: { urlFilter: `||${host}^`, resourceTypes: ['main_frame'] },
+      host,
+      dnrRule: {
+        id: RULE_ID_START + index,
+        priority: 1,
+        action: { type: 'redirect', redirect: { extensionPath: '/blocked.html' } },
+        condition: { urlFilter: `||${host}^`, resourceTypes: ['main_frame'] },
+      },
     }];
   });
+}
+
+function matchesHost(hostname, host) {
+  return hostname === host || hostname.endsWith(`.${host}`);
+}
+
+async function applyToTab(tab, rules) {
+  if (!Number.isInteger(tab?.id) || typeof tab.url !== 'string') return;
+
+  let url;
+  try {
+    url = new URL(tab.url);
+  } catch {
+    return;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
+
+  const rule = rules.find((candidate) => matchesHost(url.hostname.toLowerCase(), candidate.host));
+  const message = {
+    type: 'aw-limiter:restriction',
+    blocked: Boolean(rule),
+    ...(rule ? {hostname: url.hostname} : {}),
+  };
+
+  try {
+    await chrome.tabs.sendMessage(tab.id, message);
+  } catch {
+    if (!rule) return;
+
+    try {
+      await chrome.scripting.executeScript({
+        target: {tabId: tab.id, frameIds: [0]},
+        files: ['content-script.js'],
+      });
+      await chrome.tabs.sendMessage(tab.id, message);
+    } catch {
+      const currentTab = await chrome.tabs.get(tab.id).catch(() => null);
+      if (!currentTab || currentTab.url !== tab.url) return;
+      throw new Error('an already-open restricted site tab could not be covered');
+    }
+  }
+}
+
+async function reconcileOpenTabs(rules) {
+  const tabs = await chrome.tabs.query({url: ['http://*/*', 'https://*/*']});
+  let failures = 0;
+  for (let offset = 0; offset < tabs.length; offset += TAB_RECONCILE_CONCURRENCY) {
+    const batch = tabs.slice(offset, offset + TAB_RECONCILE_CONCURRENCY);
+    const results = await Promise.allSettled(batch.map((tab) => applyToTab(tab, rules)));
+    failures += results.filter((result) => result.status === 'rejected').length;
+  }
+  if (failures > 0) {
+    throw new Error(`could not cover ${failures} already-open restricted site tab(s)`);
+  }
 }
 
 function enqueue(action) {
@@ -47,12 +106,13 @@ function applyRules(connection, snapshot) {
   enqueue(async () => {
     if (connection !== port) return;
     let error = null;
+    let rules;
     try {
-      const rules = rulesFor(snapshot);
+      rules = rulesFor(snapshot);
       if (!Array.isArray(snapshot.rules) || rules.length !== snapshot.rules.length) {
         throw new Error('Invalid browser rules received from the daemon');
       }
-      await replaceRules(rules);
+      await replaceRules(rules.map(({dnrRule}) => dnrRule));
     } catch (failure) {
       const applyError = errorText(failure);
       try {
@@ -60,9 +120,19 @@ function applyRules(connection, snapshot) {
         // aw-limiter rules active. Clear them so an unblock or changed policy
         // cannot leave stale restrictions in place indefinitely.
         await replaceRules([]);
+        activeRules = [];
+        await reconcileOpenTabs([]);
         error = `Failed to apply website rules (${applyError}); cleared stale rules.`;
       } catch (cleanupFailure) {
         error = `Failed to apply website rules (${applyError}); failed to clear stale rules (${errorText(cleanupFailure)}).`;
+      }
+    }
+    if (!error) {
+      activeRules = rules;
+      try {
+        await reconcileOpenTabs(rules);
+      } catch (failure) {
+        error = `Website rules are active for new navigations, but ${errorText(failure)}. Close or refresh that tab and retry.`;
       }
     }
     if (connection === port) connection.postMessage({ version: 1, revision: snapshot.revision, error });
@@ -72,11 +142,20 @@ function applyRules(connection, snapshot) {
 function onDisconnected(connection) {
   if (connection && connection !== port) return;
   if (connection === port) port = undefined;
-  enqueue(() => replaceRules([]));
+  enqueue(async () => {
+    await replaceRules([]);
+    activeRules = [];
+    await reconcileOpenTabs([]);
+  });
   const delay = reconnectDelayMinutes;
   reconnectDelayMinutes = Math.min(5, reconnectDelayMinutes * 2);
   chrome.alarms.create('aw-limiter-reconnect', { delayInMinutes: delay });
 }
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (changeInfo.status !== 'complete' && typeof changeInfo.url !== 'string') return;
+  enqueue(() => applyToTab({...tab, id: tabId}, activeRules));
+});
 
 function connect() {
   if (port) return;

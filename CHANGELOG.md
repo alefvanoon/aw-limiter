@@ -11,12 +11,15 @@ All notable changes to aw-limiter are documented here. This project follows [Kee
 - Hyprland socket IPC, KWin script/session-D-Bus, and GNOME Shell/session-D-Bus adapters with bounded events, session-scoped identifiers, and reversible window operations. Runtime verification remains pending for these desktops.
 - CI gates for the declared Rust floor, stable Clippy/format checks, dashboard and Brave tests, plus per-user install and removal scripts.
 - Brave native-messaging and extension lifecycle regression coverage.
+- Brave now covers matching pages that were already open when a website rule starts, preserving the loaded page and its unsaved state.
+- Release archives now include generated HTML containing the dependency license texts, alongside the crate/license inventory.
 - `aw-limiter daemon --backend KIND` for forcing a supported backend during diagnosis; automatic detection remains the default.
 
 ### Fixed
 
 - Daily-budget monitor resets no longer clear active restrictions on every same-day rule edit, and known blocks remain enforced when ActivityWatch is unavailable.
 - Daemon-backed desktop inspection and event watching now use the daemon's selected backend, avoiding a second desktop bridge connection; event subscriptions are bounded and close cleanly with the CLI client.
+- Daemon startup retries transient desktop IPC failures, serves stop requests while waiting for the compositor, and reports initialization to other CLI commands.
 - The CLI explains when an older running daemon must be restarted before it can handle newer desktop inspection or event-watch commands.
 - Uninstall requests graceful shutdown through the per-user CLI before deleting binaries, covering daemons started outside systemd.
 - Release archives now include their referenced contributor guide and uninstaller, and CI verifies archive checksums and required contents before publishing.
@@ -36,9 +39,11 @@ All notable changes to aw-limiter are documented here. This project follows [Kee
 - ActivityWatch response bodies are size-limited before JSON decoding, and its requests bypass system proxy variables so localhost usage and bearer credentials stay local.
 - Changing the configured restriction strategy now reconciles and safely migrates existing owned windows, including manual and daily-budget blocks.
 - Website rules are disabled with an explicit reconnect message when daemon status is unavailable; save confirmation remains visible after refresh.
+- Repeating the Focus Mode start command while a session is running or paused now returns an error without resetting its elapsed time.
 
 ### Changed
 
 - Release archives omit the GNOME Shell prototype until a specific Shell major has been runtime-tested.
+- Updated the locked Serde crates to 1.0.230 to avoid the yanked 1.0.229 release.
 - Minimum supported Rust version is 1.87 to support the selected zbus 5 release used by desktop bridges.
 - CI checks the Rust dependency advisory, license, source, and duplicate-version policy; release verification checks archive contents, ELF architecture, and the glibc 2.35 compatibility ceiling.

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Third-party licenses — aw-limiter</title>
+  <style>
+    body { max-width: 860px; margin: 2rem auto; padding: 0 1rem; color: #24242b; font: 16px/1.5 system-ui, sans-serif; }
+    h1, h2, h3 { line-height: 1.2; }
+    section { border-top: 1px solid #d5d5dc; margin-top: 2rem; padding-top: 1rem; }
+    pre { overflow-wrap: anywhere; white-space: pre-wrap; }
+    a { color: #5143bd; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Third-party licenses</h1>
+    <p>License information for the Rust dependencies distributed with aw-limiter.</p>
+    <h2>License summary</h2>
+    <ul>
+      {{#each overview}}
+      <li><a href="#{{id}}">{{name}}</a> ({{count}})</li>
+      {{/each}}
+    </ul>
+    <h2>License texts</h2>
+    {{#each licenses}}
+    <section>
+      {{#if first_of_kind}}
+      <h3 id="{{id}}">{{name}} ({{id}})</h3>
+      {{/if}}
+      <h4 id="{{id}}-{{@index}}">{{name}}</h4>
+      <p>Used by:</p>
+      <ul>
+        {{#each used_by}}
+        <li><a href="{{#if crate.repository}}{{crate.repository}}{{else}}https://crates.io/crates/{{crate.name}}{{/if}}">{{crate.name}} {{crate.version}}</a></li>
+        {{/each}}
+      </ul>
+      <pre>{{text}}</pre>
+    </section>
+    {{/each}}
+  </main>
+</body>
+</html>

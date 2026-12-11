@@ -82,7 +82,7 @@ jobs:
   dependencies:
     name: Dependency security and license policy
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -96,12 +96,24 @@ jobs:
       - name: Check dependency advisories, licenses, versions, and sources
         run: cargo deny --locked --all-features check
 
+      - name: Install cargo-about
+        run: cargo +stable install --locked --version 0.9.3 --features cli cargo-about
+
+      - name: Verify the third-party license report
+        run: |
+          cargo about generate --locked --all-features --fail --config about.toml \
+            --output-file "$RUNNER_TEMP/THIRD_PARTY_NOTICES.html" about.hbs
+          test -s "$RUNNER_TEMP/THIRD_PARTY_NOTICES.html"
+          grep -q '<h1>Third-party licenses</h1>' "$RUNNER_TEMP/THIRD_PARTY_NOTICES.html"
+          grep -q 'Permission is hereby granted, free of charge' "$RUNNER_TEMP/THIRD_PARTY_NOTICES.html"
+          grep -q 'TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION' "$RUNNER_TEMP/THIRD_PARTY_NOTICES.html"
+
   release:
     name: Publish tagged Linux release
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [rust, web, dependencies]
     runs-on: ubuntu-22.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: write
     env:
@@ -121,21 +133,27 @@ jobs:
       - name: Build release binaries
         run: cargo +stable build --locked --release --all-features --bins
 
-      - name: Install cargo-deny and generate third-party inventory
+      - name: Install license tools and generate third-party reports
         run: |
           cargo +stable install --locked --version 0.20.2 cargo-deny
+          cargo +stable install --locked --version 0.9.3 --features cli cargo-about
           cargo deny --locked --all-features list --format tsv > THIRD_PARTY_LICENSES.tsv
+          cargo about generate --locked --all-features --fail --config about.toml \
+            --output-file THIRD_PARTY_NOTICES.html about.hbs
 
       - name: Package Linux assets and checksums
         run: |
           package="aw-limiter-${TAG_NAME}-x86_64-unknown-linux-gnu"
-          mkdir -p "dist/${package}/bin" "dist/${package}/extensions" "dist/${package}/docs" "dist/${package}/integrations/systemd" "dist/${package}/scripts"
+          mkdir -p "dist/${package}/bin" "dist/${package}/extensions/brave" "dist/${package}/extensions/kwin/contents/code" "dist/${package}/docs" "dist/${package}/integrations/systemd" "dist/${package}/scripts"
           install -m 755 target/release/aw-limiter "dist/${package}/bin/aw-limiter"
           install -m 755 target/release/aw-limiter-native-host "dist/${package}/bin/aw-limiter-native-host"
           cp README.md CHANGELOG.md LICENSE ARCHITECTURE.md SECURITY.md RELEASING.md CONTRIBUTING.md "dist/${package}/"
           install -m 644 THIRD_PARTY_LICENSES.tsv "dist/${package}/THIRD_PARTY_LICENSES.tsv"
+          install -m 644 THIRD_PARTY_NOTICES.html "dist/${package}/THIRD_PARTY_NOTICES.html"
           cp docs/install.md docs/privacy.md docs/manual-test-matrix.md docs/dependencies.md "dist/${package}/docs/"
-          cp -R extensions/brave extensions/kwin "dist/${package}/extensions/"
+          install -m 644 extensions/brave/manifest.json extensions/brave/service-worker.js extensions/brave/content-script.js extensions/brave/blocked.html extensions/brave/blocked.css extensions/brave/blocked.js "dist/${package}/extensions/brave/"
+          install -m 644 extensions/kwin/metadata.json "dist/${package}/extensions/kwin/"
+          install -m 644 extensions/kwin/contents/code/main.js "dist/${package}/extensions/kwin/contents/code/"
           cp integrations/systemd/aw-limiter.service "dist/${package}/integrations/systemd/"
           install -m 755 scripts/uninstall.sh "dist/${package}/scripts/uninstall.sh"
           tar -C dist -czf "dist/${package}.tar.gz" "${package}"
@@ -152,6 +170,12 @@ jobs:
               bin/aw-limiter \
               bin/aw-limiter-native-host \
               extensions/brave/manifest.json \
+              extensions/brave/service-worker.js \
+              extensions/brave/content-script.js \
+              extensions/brave/blocked.html \
+              extensions/brave/blocked.css \
+              extensions/brave/blocked.js \
+              extensions/kwin/metadata.json \
               extensions/kwin/contents/code/main.js \
               docs/install.md \
               docs/privacy.md \
@@ -159,11 +183,18 @@ jobs:
               docs/manual-test-matrix.md \
               integrations/systemd/aw-limiter.service \
               scripts/uninstall.sh \
-              README.md LICENSE ARCHITECTURE.md SECURITY.md RELEASING.md CONTRIBUTING.md THIRD_PARTY_LICENSES.tsv
+              README.md LICENSE ARCHITECTURE.md SECURITY.md RELEASING.md CONTRIBUTING.md THIRD_PARTY_LICENSES.tsv THIRD_PARTY_NOTICES.html
             do
               grep -qx "${package}/${path}" contents.txt
             done
             test -s "${package}/THIRD_PARTY_LICENSES.tsv"
+            test -s "${package}/THIRD_PARTY_NOTICES.html"
+            grep -q 'Permission is hereby granted, free of charge' "${package}/THIRD_PARTY_NOTICES.html"
+            grep -q 'TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION' "${package}/THIRD_PARTY_NOTICES.html"
+            if find "${package}/extensions" -name '*.test.mjs' -print -quit | grep -q .; then
+              echo "Development test files must not be included in the release archive" >&2
+              exit 1
+            fi
             for binary in ../target/release/aw-limiter ../target/release/aw-limiter-native-host; do
               readelf -h "$binary" | grep -Eq 'Class:[[:space:]]+ELF64'
               readelf -h "$binary" | grep -Eq 'Machine:[[:space:]]+Advanced Micro Devices X86-64'

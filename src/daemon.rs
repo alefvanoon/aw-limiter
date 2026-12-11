@@ -2,10 +2,19 @@ mod budget_monitor;
 mod desktop_session;
 mod policy;
 
-use std::{collections::BTreeSet, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeSet,
+    io,
+    net::SocketAddr,
+    path::PathBuf,
+    process::{ExitStatus, Stdio},
+    sync::Arc,
+    time::Duration,
+};
 
 use tokio::{
     net::TcpListener,
+    process::{Child, Command as ProcessCommand},
     sync::{Semaphore, broadcast, mpsc, oneshot, watch},
     time::timeout,
 };
@@ -29,7 +38,10 @@ use crate::{
     error::{Error, Result},
     ipc::{
         protocol::{Command, Reply, ReplyData},
-        server::{ServerRequest, bind_control_socket, serve_connection_with_streams},
+        server::{
+            ServerRequest, bind_control_socket, serve_connection_with_streams,
+            serve_startup_connection,
+        },
     },
     timer::{Timer, TimerCommand, TimerMode, TimerView},
     website::{bridge::WebsiteBridge, effective_rules},
@@ -78,17 +90,61 @@ pub async fn run_with_backend(requested_backend: BackendKind) -> Result<()> {
     policy.validate_settings()?;
     policy.validate_against_profiles()?;
 
-    let backend = desktop_session::connect(requested_backend).await?;
-    backend.health_check().await?;
-    if policy.settings.enforcement.restore_on_shutdown {
-        let recovered = backend.recover_orphaned_restrictions().await?;
-        if recovered > 0 {
-            info!(recovered, "restored restrictions left by a previous daemon");
+    let mut terminate =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .map_err(|error| Error::Backend(format!("failed to listen for SIGTERM: {error}")))?;
+    let ctrl_c = tokio::signal::ctrl_c();
+    tokio::pin!(ctrl_c);
+    let (startup_stop, mut startup_stop_rx) = mpsc::channel(1);
+    let startup_client_limit = Arc::new(Semaphore::new(MAX_CLIENT_TASKS));
+    let initialization = desktop_session::initialize(
+        requested_backend,
+        policy.settings.enforcement.restore_on_shutdown,
+    );
+    tokio::pin!(initialization);
+    let session = loop {
+        tokio::select! {
+            result = &mut initialization => break result?,
+            Some(()) = startup_stop_rx.recv() => {
+                info!("daemon shutdown requested during desktop initialization");
+                return Ok(());
+            },
+            accepted = bound.listener.accept() => match accepted {
+                Ok((stream, _)) => {
+                    let Ok(permit) = startup_client_limit.clone().try_acquire_owned() else {
+                        warn!("too many active IPC clients during startup; rejecting connection");
+                        continue;
+                    };
+                    let stop_request = startup_stop.clone();
+                    tokio::spawn(async move {
+                        let _permit = permit;
+                        match serve_startup_connection(stream).await {
+                            Ok(true) => { let _ = stop_request.try_send(()); }
+                            Ok(false) => {}
+                            Err(error) => warn!(%error, "failed to serve startup IPC request"),
+                        }
+                    });
+                }
+                Err(error) => {
+                    warn!(%error, "failed to accept startup IPC client");
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            },
+            signal = &mut ctrl_c => {
+                if let Err(error) = signal {
+                    warn!(%error, "failed to listen for Ctrl-C during desktop initialization");
+                }
+                return Ok(());
+            },
+            _ = terminate.recv() => {
+                info!("received SIGTERM during desktop initialization");
+                return Ok(());
+            },
         }
-    }
-
-    let event_stream = backend.subscribe().await?;
-    let windows = backend.list_windows().await?;
+    };
+    let backend = session.backend;
+    let event_stream = session.events;
+    let windows = session.windows;
     let installed = InstalledApplications::discover();
     let catalog = installed.with_windows(&windows);
     let policy = prepare_policy(policy, &catalog)?;
@@ -118,12 +174,6 @@ pub async fn run_with_backend(requested_backend: BackendKind) -> Result<()> {
         uuid::Uuid::new_v4().simple().to_string(),
     );
     let (dashboard_shutdown, dashboard_shutdown_rx) = oneshot::channel();
-    let mut terminate =
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            .map_err(|error| Error::Backend(format!("failed to listen for SIGTERM: {error}")))?;
-    let ctrl_c = tokio::signal::ctrl_c();
-    tokio::pin!(ctrl_c);
-
     let mut dashboard_task = tokio::spawn(async move {
         if let Err(error) = dashboard_server::serve(listener, dashboard_state, async move {
             let _ = dashboard_shutdown_rx.await;
@@ -209,6 +259,10 @@ pub async fn run_with_backend(requested_backend: BackendKind) -> Result<()> {
                 if let Err(error) = daemon.apply_budget(evaluation).await {
                     warn!(%error, "could not update budget restrictions");
                 }
+            },
+            Some(()) = startup_stop_rx.recv() => {
+                info!("daemon shutdown requested during desktop initialization");
+                break;
             },
             signal = &mut ctrl_c => {
                 if let Err(error) = signal {
@@ -799,38 +853,87 @@ fn dashboard_status(
         updated_at: DashboardStatus::timestamp_now(),
     })
 }
+const NOTIFICATION_TIMEOUT: Duration = Duration::from_secs(3);
+
 fn notify_completion(mode: TimerMode) {
     let message = match mode {
         TimerMode::Focus => "Your focus session is complete. Time for a break.",
         TimerMode::ShortBreak | TimerMode::LongBreak => "Your break is complete. Ready to focus?",
     };
-    tokio::task::spawn_blocking(move || {
-        match std::process::Command::new("notify-send")
+    spawn_notification(message, "desktop timer notification");
+}
+
+fn notify_focus_mode_completion() {
+    spawn_notification(
+        "Focus Mode ended. Your selected apps are available again.",
+        "Focus Mode notification",
+    );
+}
+
+fn spawn_notification(message: &'static str, description: &'static str) {
+    tokio::spawn(async move {
+        let mut command = ProcessCommand::new("notify-send");
+        command
             .args(["--app-name=aw-limiter", "aw-limiter", message])
-            .status()
-        {
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(error) => {
+                warn!(%error, notification = description, "could not send desktop notification");
+                return;
+            }
+        };
+        match wait_for_notification(&mut child, NOTIFICATION_TIMEOUT).await {
             Ok(status) if status.success() => {}
-            Ok(status) => warn!(%status, "desktop timer notification failed"),
-            Err(error) => warn!(%error, "could not send desktop timer notification"),
+            Ok(status) => warn!(%status, notification = description, "desktop notification failed"),
+            Err(error) => warn!(%error, notification = description, "desktop notification failed"),
         }
     });
 }
 
-fn notify_focus_mode_completion() {
-    tokio::task::spawn_blocking(|| {
-        match std::process::Command::new("notify-send")
-            .args([
-                "--app-name=aw-limiter",
-                "aw-limiter",
-                "Focus Mode ended. Your selected apps are available again.",
-            ])
-            .status()
-        {
-            Ok(status) if status.success() => {}
-            Ok(status) => warn!(%status, "Focus Mode notification failed"),
-            Err(error) => warn!(%error, "could not send Focus Mode notification"),
+async fn wait_for_notification(child: &mut Child, wait_limit: Duration) -> io::Result<ExitStatus> {
+    match timeout(wait_limit, child.wait()).await {
+        Ok(result) => result,
+        Err(_) => {
+            // `kill_on_drop` also covers task cancellation during shutdown. Kill and reap here
+            // when the timeout itself fires so a hung notification helper cannot linger.
+            if let Err(error) = child.start_kill() {
+                if error.kind() != io::ErrorKind::InvalidInput {
+                    warn!(%error, "could not stop timed-out notification process");
+                }
+            }
+            if let Err(error) = child.wait().await {
+                warn!(%error, "could not reap timed-out notification process");
+            }
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "notification process exceeded its time limit",
+            ))
         }
-    });
+    }
+}
+
+#[cfg(test)]
+mod notification_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn hung_notification_helper_is_killed_and_reaped() {
+        let mut child = ProcessCommand::new("sleep")
+            .arg("30")
+            .kill_on_drop(true)
+            .spawn()
+            .expect("Linux test environment provides sleep");
+
+        let result = wait_for_notification(&mut child, Duration::from_millis(20)).await;
+
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!(child.try_wait().unwrap().is_some());
+    }
 }
 async fn handle_request(request: ServerRequest, daemon: &mut Daemon, dashboard_url: &str) -> bool {
     let id = request.request.id;

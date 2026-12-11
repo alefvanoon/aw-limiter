@@ -1,4 +1,4 @@
-use std::{sync::Arc, time::Duration};
+use std::{future::Future, sync::Arc, time::Duration};
 
 use tokio::{
     sync::mpsc,
@@ -23,9 +23,80 @@ pub(super) enum DesktopEvent {
     },
 }
 
+pub(super) struct DesktopSession {
+    pub backend: Arc<dyn DesktopBackend>,
+    pub events: WindowEventStream,
+    pub windows: Vec<Window>,
+}
+
 pub(super) async fn connect(requested_backend: BackendKind) -> Result<Arc<dyn DesktopBackend>> {
     let (_, backend) = detect_backend(DetectionOptions::current(requested_backend)).await?;
     Ok(Arc::from(backend))
+}
+
+pub(super) async fn initialize(
+    requested_backend: BackendKind,
+    restore_orphaned_restrictions: bool,
+) -> Result<DesktopSession> {
+    retry_until_ready(
+        || async {
+            let backend = connect(requested_backend).await?;
+            backend.health_check().await?;
+            if restore_orphaned_restrictions {
+                let recovered = backend.recover_orphaned_restrictions().await?;
+                if recovered > 0 {
+                    tracing::info!(recovered, "restored restrictions left by a previous daemon");
+                }
+            }
+            // Subscribe before listing so window changes during the snapshot are queued.
+            let events = backend.subscribe().await?;
+            let windows = backend.list_windows().await?;
+            Ok(DesktopSession {
+                backend,
+                events,
+                windows,
+            })
+        },
+        Duration::from_secs(1),
+        Duration::from_secs(30),
+    )
+    .await
+}
+
+async fn retry_until_ready<T, F, Fut>(
+    mut operation: F,
+    initial_delay: Duration,
+    max_delay: Duration,
+) -> Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T>>,
+{
+    let mut delay = initial_delay.min(max_delay);
+    loop {
+        match operation().await {
+            Ok(value) => return Ok(value),
+            Err(error) if !is_retryable_initialization_error(&error) => return Err(error),
+            Err(error) => {
+                warn!(%error, retry_after_ms = delay.as_millis(), "desktop backend initialization failed; retrying");
+                sleep(delay).await;
+                delay = delay.saturating_mul(2).min(max_delay);
+            }
+        }
+    }
+}
+
+fn is_retryable_initialization_error(error: &crate::error::Error) -> bool {
+    use crate::error::Error;
+
+    matches!(
+        error,
+        Error::BackendUnavailable(_)
+            | Error::MissingGnomeExtension
+            | Error::MissingKWinScript
+            | Error::Backend(_)
+            | Error::Io(_)
+    )
 }
 
 async fn reconnect(requested_backend: BackendKind) -> Result<(DesktopEvent, WindowEventStream)> {
@@ -125,6 +196,52 @@ impl ReconnectBackoff {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::error::Error;
+
+    #[tokio::test]
+    async fn startup_retries_unavailable_ipc_until_the_backend_recovers() {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let result = retry_until_ready(
+            || {
+                let attempt = attempts.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    if attempt == 0 {
+                        Err(Error::BackendUnavailable(
+                            "compositor IPC is not ready yet".into(),
+                        ))
+                    } else {
+                        Ok("connected")
+                    }
+                }
+            },
+            Duration::ZERO,
+            Duration::ZERO,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(result, "connected");
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn startup_does_not_retry_permanent_environment_errors() {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let result = retry_until_ready(
+            || {
+                attempts.fetch_add(1, Ordering::SeqCst);
+                async { Err::<(), _>(Error::UnsupportedDesktop("unsupported session".into())) }
+            },
+            Duration::ZERO,
+            Duration::ZERO,
+        )
+        .await;
+
+        assert!(matches!(result, Err(Error::UnsupportedDesktop(_))));
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    }
 
     #[test]
     fn short_reconnect_flaps_increase_delay_and_stable_connections_reset_it() {
