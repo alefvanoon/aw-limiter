@@ -930,6 +930,15 @@ mod tests {
         },
         website::bridge::{RuleAcknowledgement, VERSION as WEBSITE_RULES_VERSION},
     };
+    use axum::{
+        Json, Router,
+        routing::{get, post},
+    };
+    use serde_json::{Value, json};
+    use tokio::{
+        io::{AsyncBufRead, AsyncWrite, AsyncWriteExt, BufReader},
+        net::TcpListener,
+    };
 
     fn profile(policy: &mut DashboardPolicy, app: &str) {
         policy.app_profiles.insert(
@@ -958,6 +967,43 @@ mod tests {
             managed_hidden: false,
             backend_tag: None,
         }
+    }
+
+    async fn read_website_snapshot<R: AsyncBufRead + Unpin>(reader: &mut R) -> Value {
+        let payload = tokio::time::timeout(Duration::from_secs(5), read_bounded_line(reader))
+            .await
+            .expect("browser should receive a website-rule snapshot")
+            .unwrap();
+        serde_json::from_slice(&payload).unwrap()
+    }
+
+    async fn acknowledge_website_snapshot<W: AsyncWrite + Unpin>(writer: &mut W, revision: u64) {
+        let mut acknowledgement = serde_json::to_vec(&RuleAcknowledgement {
+            version: WEBSITE_RULES_VERSION,
+            revision,
+            error: None,
+        })
+        .unwrap();
+        acknowledgement.push(b'\n');
+        writer.write_all(&acknowledgement).await.unwrap();
+    }
+
+    async fn next_website_evaluation(
+        evaluations: &mut mpsc::Receiver<BudgetEvaluation>,
+    ) -> BudgetEvaluation {
+        tokio::time::timeout(Duration::from_secs(8), async {
+            loop {
+                let evaluation = evaluations
+                    .recv()
+                    .await
+                    .expect("budget monitor should remain connected");
+                if evaluation.kind == budget_monitor::BudgetKind::Websites {
+                    return evaluation;
+                }
+            }
+        })
+        .await
+        .expect("website budget monitor should produce an evaluation")
     }
 
     #[tokio::test]
@@ -1071,11 +1117,45 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn daily_site_budget_streams_a_browser_block_rule_and_clear_over_ipc() {
-        use tokio::io::{AsyncWriteExt, BufReader};
-
+    async fn activitywatch_daily_site_budget_streams_a_browser_block_rule_and_clear_over_ipc() {
         let directory = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}/", listener.local_addr().unwrap());
+        let now = chrono::Local::now();
+        let day_start = crate::enforcement::budget::local_day_start(now.date_naive()).unwrap();
+        let timestamp = (now - chrono::Duration::seconds(90))
+            .max(day_start)
+            .to_rfc3339();
+        let activitywatch = Router::new()
+            .route(
+                "/api/0/info",
+                get(|| async { Json(json!({"hostname": "test"})) }),
+            )
+            .route(
+                "/api/0/buckets/",
+                get(|| async {
+                    Json(json!({
+                        "window": {"type": "currentwindow", "hostname": "test"},
+                        "afk": {"type": "afkstatus", "hostname": "test"},
+                        "aw-watcher-web-brave_test": {"type": "web.tab.current", "hostname": "test"}
+                    }))
+                }),
+            )
+            .route(
+                "/api/0/query/",
+                post(move |Json(_query): Json<Value>| async move {
+                    Json(json!([[{
+                        "timestamp": timestamp,
+                        "duration": 120,
+                        "data": {"url": "https://news.example.org/article"}
+                    }]]))
+                }),
+            );
+        let activitywatch_task = tokio::spawn(async move {
+            axum::serve(listener, activitywatch).await.unwrap();
+        });
         let mut policy = DashboardPolicy::default();
+        policy.settings.activitywatch.base_url = base_url;
         policy.daily_site_limits.insert("example.org".into(), 60);
         let mut daemon = Daemon::new(
             Arc::new(MockBackend::new(vec![])),
@@ -1104,73 +1184,54 @@ mod tests {
             .unwrap();
         let mut browser = BufReader::new(browser);
 
-        let initial: serde_json::Value = serde_json::from_slice(
-            &tokio::time::timeout(Duration::from_secs(2), read_bounded_line(&mut browser))
-                .await
-                .expect("browser should receive the initial rules")
-                .unwrap(),
-        )
-        .unwrap();
+        let initial = read_website_snapshot(&mut browser).await;
         assert_eq!(initial["rules"], serde_json::json!([]));
+        acknowledge_website_snapshot(browser.get_mut(), initial["revision"].as_u64().unwrap())
+            .await;
 
-        let mut initial_ack = serde_json::to_vec(&RuleAcknowledgement {
-            version: WEBSITE_RULES_VERSION,
-            revision: 0,
-            error: None,
-        })
-        .unwrap();
-        initial_ack.push(b'\n');
-        browser.get_mut().write_all(&initial_ack).await.unwrap();
-
-        let today = chrono::Local::now().date_naive();
-        daemon
-            .apply_budget(BudgetEvaluation {
-                revision: 0,
-                date: today,
-                kind: budget_monitor::BudgetKind::Websites,
-                blocked: Some(Ok(BTreeSet::from(["example.org".into()]))),
-            })
-            .await
-            .unwrap();
-        let blocked: serde_json::Value = serde_json::from_slice(
-            &tokio::time::timeout(Duration::from_secs(2), read_bounded_line(&mut browser))
-                .await
-                .expect("browser should receive the daily-limit rule")
-                .unwrap(),
-        )
-        .unwrap();
+        let (evaluations, mut evaluation_rx) = mpsc::channel(1);
+        let monitor_task = tokio::spawn(budget_monitor::monitor(
+            daemon.budget_rules.subscribe(),
+            evaluations,
+        ));
+        let reset = next_website_evaluation(&mut evaluation_rx).await;
+        assert!(reset.blocked.is_none());
+        daemon.apply_budget(reset).await.unwrap();
+        let blocked = next_website_evaluation(&mut evaluation_rx).await;
+        assert_eq!(
+            blocked.blocked.as_ref().unwrap().as_ref().unwrap(),
+            &BTreeSet::from(["example.org".to_owned()])
+        );
+        daemon.apply_budget(blocked).await.unwrap();
+        let blocked = read_website_snapshot(&mut browser).await;
         assert_eq!(
             blocked["rules"],
             serde_json::json!([{"host":"example.org","reason":"daily_limit"}])
         );
+        acknowledge_website_snapshot(browser.get_mut(), blocked["revision"].as_u64().unwrap())
+            .await;
 
-        let mut blocked_ack = serde_json::to_vec(&RuleAcknowledgement {
-            version: WEBSITE_RULES_VERSION,
-            revision: blocked["revision"].as_u64().unwrap(),
-            error: None,
-        })
-        .unwrap();
-        blocked_ack.push(b'\n');
-        browser.get_mut().write_all(&blocked_ack).await.unwrap();
-
-        daemon
-            .apply_budget(BudgetEvaluation {
-                revision: 0,
-                date: today,
-                kind: budget_monitor::BudgetKind::Websites,
-                blocked: Some(Ok(BTreeSet::new())),
-            })
-            .await
-            .unwrap();
-        let cleared: serde_json::Value = serde_json::from_slice(
-            &tokio::time::timeout(Duration::from_secs(2), read_bounded_line(&mut browser))
-                .await
-                .expect("browser should receive the cleared daily-limit rule")
+        let mut updated_policy = daemon.policy.clone();
+        updated_policy.daily_site_limits.clear();
+        daemon.save_policy(updated_policy).await.unwrap();
+        let cleared_evaluation = next_website_evaluation(&mut evaluation_rx).await;
+        assert_eq!(
+            cleared_evaluation
+                .blocked
+                .as_ref()
+                .unwrap()
+                .as_ref()
                 .unwrap(),
-        )
-        .unwrap();
+            &BTreeSet::new()
+        );
+        daemon.apply_budget(cleared_evaluation).await.unwrap();
+        let cleared = read_website_snapshot(&mut browser).await;
         assert_eq!(cleared["rules"], serde_json::json!([]));
 
+        monitor_task.abort();
+        let _ = monitor_task.await;
+        activitywatch_task.abort();
+        let _ = activitywatch_task.await;
         drop(browser);
         tokio::time::timeout(Duration::from_secs(2), server_task)
             .await

@@ -203,7 +203,11 @@ mod tests {
     async fn website_daily_limit_blocks_matching_active_activitywatch_usage() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base_url = format!("http://{}/", listener.local_addr().unwrap());
-        let timestamp = (Local::now() - chrono::Duration::seconds(90)).to_rfc3339();
+        let now = Local::now();
+        let day_start = local_day_start(now.date_naive()).unwrap();
+        let timestamp = (now - chrono::Duration::seconds(90))
+            .max(day_start)
+            .to_rfc3339();
         let app = Router::new()
             .route(
                 "/api/0/info",
