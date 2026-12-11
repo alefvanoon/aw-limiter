@@ -18,6 +18,8 @@ All notable changes to aw-limiter are documented here. This project follows [Kee
 - Daily-budget monitor resets no longer clear active restrictions on every same-day rule edit, and known blocks remain enforced when ActivityWatch is unavailable.
 - Daemon-backed desktop inspection and event watching now use the daemon's selected backend, avoiding a second desktop bridge connection; event subscriptions are bounded and close cleanly with the CLI client.
 - The CLI explains when an older running daemon must be restarted before it can handle newer desktop inspection or event-watch commands.
+- Uninstall requests graceful shutdown through the per-user CLI before deleting binaries, covering daemons started outside systemd.
+- Release archives now include their referenced contributor guide and uninstaller, and CI verifies archive checksums and required contents before publishing.
 - X11 event listeners now wait on the X socket without an uncancellable blocking thread, and report event support only when the required EWMH properties exist.
 - Hyprland recovery retains a restricted-window receipt when a snapshot temporarily omits that window, while dropping receipts for changed identities or user-moved windows.
 - After a desktop reconnect, the daemon recovers only positively identified owned restrictions and refreshes the window snapshot before reapplying active policy.

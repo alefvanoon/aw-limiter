@@ -107,15 +107,36 @@ jobs:
       - name: Package Linux assets and checksums
         run: |
           package="aw-limiter-${TAG_NAME}-x86_64-unknown-linux-gnu"
-          mkdir -p "dist/${package}/bin" "dist/${package}/extensions" "dist/${package}/docs" "dist/${package}/integrations/systemd"
+          mkdir -p "dist/${package}/bin" "dist/${package}/extensions" "dist/${package}/docs" "dist/${package}/integrations/systemd" "dist/${package}/scripts"
           install -m 755 target/release/aw-limiter "dist/${package}/bin/aw-limiter"
           install -m 755 target/release/aw-limiter-native-host "dist/${package}/bin/aw-limiter-native-host"
-          cp README.md CHANGELOG.md LICENSE ARCHITECTURE.md SECURITY.md RELEASING.md "dist/${package}/"
+          cp README.md CHANGELOG.md LICENSE ARCHITECTURE.md SECURITY.md RELEASING.md CONTRIBUTING.md "dist/${package}/"
           cp docs/install.md docs/privacy.md docs/manual-test-matrix.md "dist/${package}/docs/"
           cp -R extensions/brave extensions/kwin "dist/${package}/extensions/"
           cp integrations/systemd/aw-limiter.service "dist/${package}/integrations/systemd/"
+          install -m 755 scripts/uninstall.sh "dist/${package}/scripts/uninstall.sh"
           tar -C dist -czf "dist/${package}.tar.gz" "${package}"
           (cd dist && sha256sum "${package}.tar.gz" > SHA256SUMS)
+
+      - name: Verify Linux release archive
+        run: |
+          package="aw-limiter-${TAG_NAME}-x86_64-unknown-linux-gnu"
+          (
+            cd dist
+            sha256sum -c SHA256SUMS
+            tar -tzf "${package}.tar.gz" > contents.txt
+            grep -qx "${package}/bin/aw-limiter" contents.txt
+            grep -qx "${package}/bin/aw-limiter-native-host" contents.txt
+            grep -qx "${package}/extensions/brave/manifest.json" contents.txt
+            grep -qx "${package}/extensions/kwin/contents/code/main.js" contents.txt
+            grep -qx "${package}/docs/manual-test-matrix.md" contents.txt
+            grep -qx "${package}/scripts/uninstall.sh" contents.txt
+            grep -qx "${package}/CONTRIBUTING.md" contents.txt
+            if grep -q "^${package}/extensions/gnome/" contents.txt; then
+              echo "Unverified GNOME prototype must not be included in the release archive" >&2
+              exit 1
+            fi
+          )
 
       - name: Publish GitHub release
         env:

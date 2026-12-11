@@ -18,6 +18,11 @@ if command -v systemctl >/dev/null 2>&1; then
     systemctl --user disable --now aw-limiter.service >/dev/null 2>&1 || true
 fi
 
+limiter_cli="$home_dir/.local/bin/aw-limiter"
+if [ -x "$limiter_cli" ]; then
+    "$limiter_cli" stop >/dev/null 2>&1 || true
+fi
+
 rm -f -- "$config_home/systemd/user/aw-limiter.service"
 rm -f -- "$home_dir/.local/bin/aw-limiter" "$home_dir/.local/bin/aw-limiter-native-host"
 
@@ -35,4 +40,5 @@ if command -v systemctl >/dev/null 2>&1; then
 fi
 
 printf 'Removed aw-limiter binaries, user service unit, and registered native-host manifests.\n'
-printf 'User configuration and state were preserved; remove the unpacked Brave extension separately.\n'
+printf 'A graceful daemon shutdown was requested; user configuration and state were preserved.\n'
+printf 'Remove the unpacked Brave extension separately.\n'

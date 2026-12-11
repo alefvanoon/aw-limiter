@@ -31,6 +31,9 @@ The archive targets x86_64 GNU/Linux. Verify its checksum using the adjacent
 `SHA256SUMS` release asset before extracting. The service is installed but not
 enabled; follow the session environment steps below if you want to run it with
 systemd. The KWin bridge and Brave extension are included under `extensions/`.
+The archive includes `scripts/uninstall.sh`; `scripts/install.sh` is a
+source-checkout helper and is not included because prebuilt binaries are
+installed manually as shown above.
 The GNOME Shell prototype is source-only and is omitted from release archives
 until a specific Shell major has been runtime-tested and listed in its metadata.
 
@@ -102,15 +105,15 @@ locations.
 
 ## Removal
 
-From the same checkout, run:
+From a source checkout or extracted release archive, run:
 
 ```sh
 scripts/uninstall.sh
 ```
 
 Removal stops and disables the user service when `systemctl --user` is
-available, removes the two binaries and the unit, and removes only Brave
-native-host manifests named `org.aw_limiter`. It leaves the unpacked extension
-installed in Brave and preserves aw-limiter configuration and state so they
-are not lost accidentally. Remove the extension in Brave and remove user data
-separately if desired.
+available, requests graceful shutdown through the installed CLI, removes the
+two binaries and the unit, and removes only Brave native-host manifests named
+`org.aw_limiter`. It leaves the unpacked extension installed in Brave and
+preserves aw-limiter configuration and state so they are not lost accidentally.
+Remove the extension in Brave and remove user data separately if desired.

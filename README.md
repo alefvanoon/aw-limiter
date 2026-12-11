@@ -88,7 +88,7 @@ rustup default stable
 cargo build --locked --release --bins
 ```
 
-For a reproducible single-user install and removal flow, see [`docs/install.md`](docs/install.md) and the `scripts/install.sh` / `scripts/uninstall.sh` scripts. They install into the current user's home directory and do not require root.
+For a source checkout, see [`docs/install.md`](docs/install.md) and use the `scripts/install.sh` / `scripts/uninstall.sh` helpers. Prebuilt release archives use the manual install steps in that guide and include the uninstaller. Both flows install into the current user's home directory and do not require root.
 
 Ensure `~/.local/bin` is on `PATH`. No configuration file is required. Start the daemon from the desktop session so it inherits the active compositor IPC environment:
 

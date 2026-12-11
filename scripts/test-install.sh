@@ -7,6 +7,8 @@ trap 'rm -rf -- "$test_root"' EXIT
 
 mkdir -p "$test_root/home" "$test_root/config/aw-limiter" "$test_root/fakebin"
 mkdir -p "$test_root/custom-target/release"
+mkdir -p "$test_root/runtime" "$test_root/state"
+chmod 0700 "$test_root/runtime"
 install -m 0755 "$repo_root/target/release/aw-limiter" "$test_root/custom-target/release/aw-limiter"
 install -m 0755 "$repo_root/target/release/aw-limiter-native-host" "$test_root/custom-target/release/aw-limiter-native-host"
 cat > "$test_root/fakebin/cargo" <<'STUB'
@@ -21,6 +23,8 @@ chmod +x "$test_root/fakebin/cargo" "$test_root/fakebin/systemctl"
 
 export HOME="$test_root/home"
 export XDG_CONFIG_HOME="$test_root/config"
+export XDG_RUNTIME_DIR="$test_root/runtime"
+export XDG_STATE_HOME="$test_root/state"
 export CARGO="$test_root/fakebin/cargo"
 export CARGO_TARGET_DIR="$test_root/custom-target"
 export CARGO_LOG="$test_root/cargo.log"
@@ -56,6 +60,14 @@ foreign_manifest="$foreign_host_dir/org.aw_limiter.json"
 printf '{ "name": "org.some_other_tool" }\n' > "$foreign_manifest"
 printf 'retain user policy\n' > "$XDG_CONFIG_HOME/aw-limiter/dashboard-policy.json"
 
+mv "$bin_dir/aw-limiter" "$test_root/installed-aw-limiter"
+cat > "$bin_dir/aw-limiter" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$*" >> "$CLI_LOG"
+STUB
+chmod +x "$bin_dir/aw-limiter"
+export CLI_LOG="$test_root/cli.log"
+
 "$repo_root/scripts/uninstall.sh"
 
 test ! -e "$bin_dir/aw-limiter"
@@ -64,6 +76,7 @@ test ! -e "$service"
 test ! -e "$host_manifest"
 test -f "$foreign_manifest"
 test -f "$XDG_CONFIG_HOME/aw-limiter/dashboard-policy.json"
+grep -qx 'stop' "$CLI_LOG"
 grep -q 'disable --now aw-limiter.service' "$SYSTEMCTL_LOG"
 grep -q 'daemon-reload' "$SYSTEMCTL_LOG"
 
