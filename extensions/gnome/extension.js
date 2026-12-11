@@ -2,11 +2,16 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import {
+    RECEIPT_PROTOCOL_VERSION,
+    getSharedReceiptState,
+    rememberReceipt,
+} from './receipt-state.js';
 
 const BUS_NAME = 'org.awlimiter.Gnome';
 const OBJECT_PATH = '/org/awlimiter/Gnome';
 const INTERFACE_NAME = 'org.awlimiter.Gnome1';
-const PROTOCOL_VERSION = 1;
+const PROTOCOL_VERSION = 2;
 
 const DBUS_XML = `
 <node>
@@ -55,9 +60,10 @@ const DBUS_XML = `
 
 class GnomeBridge {
     constructor() {
-        this._sessionId = GLib.uuid_string_random();
+        this._sharedState = getSharedReceiptState(global, () => GLib.uuid_string_random());
+        this._sessionId = this._sharedState.session_id;
         this._tracked = new Map();
-        this._receipts = new Map();
+        this._receipts = this._sharedState.receipts;
         this._displaySignals = [];
         this._impl = Gio.DBusExportedObject.wrapJSObject(DBUS_XML, this);
         this._connectDisplay();
@@ -287,26 +293,35 @@ class GnomeBridge {
         const previous = this._receipts.get(id);
         const priorMinimized = previous?.prior_minimized ?? Boolean(window.minimized);
         const changed = previous?.changed ?? !priorMinimized;
-
-        if (!Boolean(window.minimized)) {
-            if (typeof window.can_minimize !== 'function' || !window.can_minimize())
-                throw Object.assign(new Error('Mutter reports that this window cannot be minimized'), {code: 'not_minimizable'});
-            window.minimize();
-            if (!Boolean(window.minimized))
-                throw Object.assign(new Error('Mutter did not minimize the window'), {code: 'operation_failed'});
-        }
-
         const receipt = {
-            protocol_version: PROTOCOL_VERSION,
+            protocol_version: RECEIPT_PROTOCOL_VERSION,
             session_id: this._sessionId,
             window_id: id,
             prior_minimized: priorMinimized,
             changed,
         };
-        // Keep even no-op receipts: if a window was already minimized before
-        // focus mode, later re-enforcement must not make it restorable.
-        this._receipts.set(id, receipt);
-        return receipt;
+
+        // The map lives on the Shell singleton and survives extension reloads
+        // within this process. Record ownership before changing window state.
+        if (previous === undefined)
+            rememberReceipt(this._sharedState, receipt);
+
+        try {
+            if (!Boolean(window.minimized)) {
+                if (typeof window.can_minimize !== 'function' || !window.can_minimize())
+                    throw Object.assign(new Error('Mutter reports that this window cannot be minimized'), {code: 'not_minimizable'});
+                window.minimize();
+                if (!Boolean(window.minimized))
+                    throw Object.assign(new Error('Mutter did not minimize the window'), {code: 'operation_failed'});
+            }
+        } catch (error) {
+            if (previous === undefined)
+                this._receipts.delete(id);
+            throw error;
+        }
+        // Keep even no-op receipts: a window already minimized before focus
+        // mode must not become restorable by aw-limiter.
+        return rememberReceipt(this._sharedState, receipt);
     }
 
     _restore(receiptJson) {
@@ -316,7 +331,7 @@ class GnomeBridge {
         } catch (_error) {
             throw Object.assign(new Error('restore receipt is not valid JSON'), {code: 'invalid_receipt'});
         }
-        if (receipt?.protocol_version !== PROTOCOL_VERSION ||
+        if (receipt?.protocol_version !== RECEIPT_PROTOCOL_VERSION ||
             receipt?.session_id !== this._sessionId ||
             typeof receipt?.window_id !== 'string' ||
             !receipt.window_id.startsWith(`gnome:${this._sessionId}:`) ||
@@ -363,10 +378,11 @@ class GnomeBridge {
                 if (result.restored)
                     restored++;
             } catch (error) {
-                if (error.code === 'window_gone')
+                if (error.code === 'window_gone') {
                     this._receipts.delete(receipt.window_id);
-                else
+                } else {
                     logError(error, `aw-limiter could not recover ${receipt.window_id}`);
+                }
             }
         }
         return restored;
@@ -380,6 +396,10 @@ class GnomeBridge {
 
     export(connection) {
         this._impl.export(connection, OBJECT_PATH);
+        // A reload after an extension error must first release windows owned by
+        // the previous bridge. Emit updates only after this D-Bus object exists,
+        // so the still-running daemon can reapply restrictions that remain active.
+        this._recover();
     }
 
     shutdown() {

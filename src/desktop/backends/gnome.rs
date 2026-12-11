@@ -22,7 +22,7 @@ const INTERFACE_NAME: &str = "org.awlimiter.Gnome1";
 const DBUS_NAME: &str = "org.freedesktop.DBus";
 const DBUS_PATH: &str = "/org/freedesktop/DBus";
 const DBUS_INTERFACE: &str = "org.freedesktop.DBus";
-const PROTOCOL_VERSION: u32 = 1;
+const PROTOCOL_VERSION: u32 = 2;
 const EVENT_QUEUE_CAPACITY: usize = 128;
 
 pub struct GnomeBackend {

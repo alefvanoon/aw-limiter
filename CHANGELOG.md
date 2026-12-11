@@ -10,7 +10,7 @@ All notable changes to aw-limiter are documented here. This project follows [Kee
 - X11 ownership markers and Hyprland per-instance recovery receipts restore only windows that can still be matched to an aw-limiter restriction after a daemon crash.
 - Hyprland socket IPC, KWin script/session-D-Bus, and GNOME Shell/session-D-Bus adapters with bounded events, session-scoped identifiers, and reversible window operations. Runtime verification remains pending for these desktops.
 - CI gates for the declared Rust floor, stable Clippy/format checks, dashboard and Brave tests, plus per-user install and removal scripts.
-- JavaScript test files now run in separate, time-bounded Node processes for clean cross-version exits.
+- JavaScript test files now run in separate, time-bounded Node processes with the native runner's force-exit option for clean exits when fixtures leave open handles.
 - Timer and daily-budget date tests run in UTC, a DST-observing zone, and an extreme UTC offset.
 - Brave native-messaging and extension lifecycle regression coverage.
 - Brave now covers matching pages that were already open when a website rule starts, preserving the loaded page and its unsaved state.
@@ -45,6 +45,7 @@ All notable changes to aw-limiter are documented here. This project follows [Kee
 - ActivityWatch rejects remote cleartext HTTP and no longer follows redirects with bearer credentials.
 - Persisted timer totals reject malformed dates and negative durations; timer state no longer falls back to a relative path.
 - Countdown completion coverage no longer depends on the local time of day or test host time zone.
+- GNOME minimize receipts now use a bounded process-local expando on Shell's singleton `global`, allowing synchronous recovery across extension reloads without depending on Shell's asynchronous state-file writer. A new Shell process starts with no stale window IDs. GNOME remains a source prototype and is not runtime-verified.
 - Repeated short compositor disconnects increase retry delay instead of retrying at a permanent one-second interval.
 - Native-host framing rejects truncated headers and empty messages; Brave rule cleanup preserves rules outside aw-limiter's reserved ID range.
 - Paused Focus Mode countdowns now report elapsed time correctly after persistence and resume.

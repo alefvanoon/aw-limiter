@@ -9,8 +9,9 @@ for test_file in \
   integrations/aw-limiter/dashboard/timer.test.mjs \
   extensions/brave/content-script.test.mjs \
   extensions/brave/service-worker.test.mjs \
+  extensions/gnome/receipt-state.test.mjs \
   extensions/kwin/main.test.mjs
 do
   printf 'Running %s\n' "$test_file"
-  timeout --signal=TERM --kill-after=5s 30s node --test "$test_file"
+  node --test --test-isolation=none --test-force-exit --test-timeout=30000 "$test_file"
 done
