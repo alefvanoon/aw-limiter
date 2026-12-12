@@ -23,10 +23,15 @@ tar -xzf aw-limiter-vX.Y.Z-x86_64-unknown-linux-gnu.tar.gz
 cd aw-limiter-vX.Y.Z-x86_64-unknown-linux-gnu
 install -Dm755 bin/aw-limiter ~/.local/bin/aw-limiter
 install -Dm755 bin/aw-limiter-native-host ~/.local/bin/aw-limiter-native-host
-config_home=${XDG_CONFIG_HOME:-"$HOME/.config"}
+config_home=${XDG_CONFIG_HOME:-}
 case "$config_home" in
   /*) ;;
-  *) config_home="$HOME/.config" ;;
+  *)
+    case "${HOME:-}" in
+      /*) config_home="$HOME/.config" ;;
+      *) printf '%s\n' 'Set an absolute XDG_CONFIG_HOME or HOME before installing.' >&2; exit 1 ;;
+    esac
+    ;;
 esac
 unit_dir="$config_home/systemd/user"
 install -Dm644 integrations/systemd/aw-limiter.service "$unit_dir/aw-limiter.service"

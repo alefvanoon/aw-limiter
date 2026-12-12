@@ -87,7 +87,7 @@ pub async fn run() -> Result<()> {
 
 pub async fn run_with_backend(requested_backend: BackendKind) -> Result<()> {
     let bound = bind_control_socket()?;
-    let policy_path = DashboardPolicy::path();
+    let policy_path = DashboardPolicy::path()?;
     let policy = DashboardPolicy::load_or_seed(&policy_path, DashboardPolicy::default())?;
     policy.validate_settings()?;
     policy.validate_against_profiles()?;

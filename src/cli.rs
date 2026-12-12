@@ -941,7 +941,7 @@ async fn doctor(json: bool) -> Result<()> {
             .push("selected backend lacks one or more continuous enforcement capabilities".into());
     }
     let report = DoctorReport {
-        settings_path: DashboardPolicy::path().display().to_string(),
+        settings_path: DashboardPolicy::path()?.display().to_string(),
         settings_valid: true,
         backend_candidates: candidates,
         backend: backend_name,
@@ -1037,7 +1037,7 @@ fn init_logging() -> Result<()> {
 
 fn load_dashboard_policy() -> Result<DashboardPolicy> {
     let policy =
-        DashboardPolicy::load_or_seed(&DashboardPolicy::path(), DashboardPolicy::default())?;
+        DashboardPolicy::load_or_seed(&DashboardPolicy::path()?, DashboardPolicy::default())?;
     policy.validate_settings()?;
     Ok(policy)
 }

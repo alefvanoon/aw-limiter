@@ -138,6 +138,24 @@ fn policy_rejects_unsupported_versions_and_normalizes_case_for_validation() {
 }
 
 #[test]
+fn policy_canonicalization_rejects_case_variant_profile_and_limit_keys() {
+    let mut duplicate_profiles = policy();
+    let firefox = duplicate_profiles.app_profiles["firefox"].clone();
+    duplicate_profiles
+        .app_profiles
+        .insert("FIREFOX".into(), firefox);
+    let profile_keys = duplicate_profiles.app_profiles.keys().cloned().collect();
+    assert!(duplicate_profiles.canonicalized(&profile_keys).is_err());
+    assert!(duplicate_profiles.validate_against_profiles().is_err());
+
+    let mut duplicate_limits = policy();
+    duplicate_limits.daily_limits.insert("EDITOR".into(), 1800);
+    let profile_keys = duplicate_limits.app_profiles.keys().cloned().collect();
+    assert!(duplicate_limits.canonicalized(&profile_keys).is_err());
+    assert!(duplicate_limits.validate_against_profiles().is_err());
+}
+
+#[test]
 fn policy_rejects_apps_without_match_aliases() {
     let mut policy = policy();
     policy

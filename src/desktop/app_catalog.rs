@@ -250,10 +250,10 @@ fn mark_running_alias_collisions(applications: &mut BTreeMap<String, DiscoveredA
 }
 
 fn xdg_data_directories() -> Vec<PathBuf> {
-    let home_data = env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")));
+    let xdg_data_home = env::var_os("XDG_DATA_HOME").map(PathBuf::from);
+    let home = env::var_os("HOME").map(PathBuf::from);
+    let home_data =
+        resolve_user_directory(xdg_data_home.as_deref(), home.as_deref(), ".local/share");
     let system_data = env::var_os("XDG_DATA_DIRS")
         .filter(|value| !value.is_empty())
         .map(|value| {
@@ -442,11 +442,11 @@ fn current_icon_theme() -> Option<String> {
     {
         return Some(theme.trim().to_owned());
     }
-    let home = env::var_os("HOME").map(PathBuf::from);
-    let config = env::var_os("XDG_CONFIG_HOME")
+    let xdg_config_home = env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+    let home = env::var_os("HOME")
         .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| home.as_ref().map(|home| home.join(".config")));
+        .filter(|path| path.is_absolute());
+    let config = resolve_user_directory(xdg_config_home.as_deref(), home.as_deref(), ".config");
     if let Some(config) = config {
         for version in ["gtk-4.0", "gtk-3.0"] {
             if let Some(theme) = read_icon_theme(&config.join(version).join("settings.ini")) {
@@ -460,6 +460,20 @@ fn current_icon_theme() -> Option<String> {
         return Some(theme);
     }
     None
+}
+
+fn resolve_user_directory(
+    xdg_home: Option<&Path>,
+    home: Option<&Path>,
+    fallback_suffix: &str,
+) -> Option<PathBuf> {
+    xdg_home
+        .filter(|path| path.is_absolute())
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            home.filter(|path| path.is_absolute())
+                .map(|path| path.join(fallback_suffix))
+        })
 }
 
 fn read_icon_theme(path: &Path) -> Option<String> {
@@ -640,7 +654,33 @@ fn normalize(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{icon_theme_order, resolve_icon};
+    use std::path::{Path, PathBuf};
+
+    use super::{icon_theme_order, resolve_icon, resolve_user_directory};
+
+    #[test]
+    fn relative_user_directories_are_ignored() {
+        assert_eq!(
+            resolve_user_directory(
+                Some(Path::new("relative-xdg")),
+                Some(Path::new("relative-home")),
+                ".local/share"
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_user_directory(
+                Some(Path::new("relative-xdg")),
+                Some(Path::new("/home/user")),
+                ".local/share"
+            ),
+            Some(PathBuf::from("/home/user/.local/share"))
+        );
+        assert_eq!(
+            resolve_user_directory(Some(Path::new("/state/data")), None, ".local/share"),
+            Some(PathBuf::from("/state/data"))
+        );
+    }
 
     #[test]
     fn icon_lookup_prefers_the_selected_theme_then_uses_hicolor() {

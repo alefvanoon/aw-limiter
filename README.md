@@ -188,7 +188,7 @@ The daemon keeps the timer running when the dashboard is closed. Timer, policy, 
 
 ### Focus and application limits
 
-The Pomodoro timer defaults to 25 minutes of Focus, a 5-minute Short Break, and a 15-minute Long Break. Focus Mode can count up or run a configurable countdown; either mode restricts the selected applications and websites until it is reset, ended, or its countdown completes. Pausing stops timer progress but keeps restrictions active. Focus Mode and break timers can run together, while two active focus timers cannot overlap. Daily-limit restrictions run independently and remain active when Focus ends. Focus sessions, including Focus Mode elapsed time, contribute to daily and weekly focus totals.
+The Pomodoro timer defaults to 25 minutes of Focus, a 5-minute Short Break, and a 15-minute Long Break. Focus Mode can count up or run a configurable countdown; either mode restricts the selected applications and websites while running, until it is reset, ended, or its countdown completes. Pausing a focus timer stops progress and releases that session's restrictions; resuming reapplies them. Focus Mode and break timers can run together, while two active focus timers cannot overlap. Daily-limit restrictions run independently and remain active when Focus ends. Focus sessions, including Focus Mode elapsed time, contribute to daily and weekly focus totals.
 
 Application daily limits use ActivityWatch active time for the local calendar day, excluding time marked AFK. The daemon checks budgets at startup and every 60 seconds. If ActivityWatch is unavailable, it retains known budget blocks and reports the monitor state in the dashboard.
 
@@ -206,7 +206,7 @@ An environment is marked runtime-tested only after being exercised in that deskt
 
 | Environment | Implementation status | Runtime status |
 |---|---|---|
-| i3 / X11 | Implemented | Runtime-verified: window listing, focus, events, paused Focus enforcement, and scratchpad hide/restore for tiled and floating windows |
+| i3 / X11 | Implemented | Runtime-verified: window listing, focus, events, graceful Focus close, and scratchpad hide/restore for tiled and floating windows. Automated tests cover pause releasing Focus enforcement and resume reapplying it; live pause/reopen verification remains pending. |
 | Sway / Wayland | Implemented using i3-compatible IPC | Runtime verification pending |
 | Generic X11 (XFCE, Cinnamon, MATE, Openbox) | Implemented with EWMH discovery/events and ICCCM minimize/restore where supported | Compiled and unit-tested; live window-manager test pending |
 | KDE Plasma 6 (Wayland/X11) | KWin script and session D-Bus bridge implemented; compiled and protocol-tested | Script-reload ownership recovery has Rust and script-level regression tests; Plasma runtime verification is pending. Install the KWin script described in [`docs/install.md`](docs/install.md) |
@@ -218,7 +218,7 @@ See the [manual test matrix](docs/manual-test-matrix.md) for detailed verificati
 
 ## Configuration
 
-All user-facing settings are managed in the dashboard. No TOML file needs to be created or edited. The policy is stored at `$XDG_CONFIG_HOME/aw-limiter/dashboard-policy.json` when `XDG_CONFIG_HOME` is absolute, or `~/.config/aw-limiter/dashboard-policy.json` otherwise. The policy file is owner-only. Timer preferences and session totals are stored under absolute `$XDG_STATE_HOME/aw-limiter/`, or `~/.local/state/aw-limiter/` when `XDG_STATE_HOME` is unset or non-absolute.
+All user-facing settings are managed in the dashboard. No TOML file needs to be created or edited. The policy is stored at `$XDG_CONFIG_HOME/aw-limiter/dashboard-policy.json` when `XDG_CONFIG_HOME` is absolute, or `~/.config/aw-limiter/dashboard-policy.json` when `HOME` is absolute. Timer preferences and session totals are stored under absolute `$XDG_STATE_HOME/aw-limiter/`, or `~/.local/state/aw-limiter/` when `XDG_STATE_HOME` is unset or non-absolute. If neither an absolute XDG directory nor an absolute `HOME` is available for a required path, aw-limiter reports a configuration error rather than writing relative to the launch directory.
 
 The daemon stores its local IPC socket and per-user single-instance lock at the socket path described above. The dashboard uses an ephemeral loopback-only port while the daemon is running; the port changes after restart.
 

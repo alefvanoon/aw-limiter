@@ -85,9 +85,70 @@ pub fn bind_control_socket() -> Result<BoundSocket> {
 }
 
 pub fn bind_control_socket_at(path: &Path) -> Result<BoundSocket> {
+    if !path.is_absolute() {
+        return Err(Error::Config("control socket path must be absolute".into()));
+    }
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| Error::Protocol("socket path has no filename".into()))?;
     let parent = path
         .parent()
         .ok_or_else(|| Error::Protocol("socket path has no parent directory".into()))?;
+    let path = secure_socket_parent(parent)?.join(file_name);
+
+    let lock_path = path.with_extension("lock");
+    let lock_file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(lock_path)?;
+    let lock_result = unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if lock_result != 0 {
+        return Err(Error::Backend(
+            "another aw-limiter daemon already holds the runtime lock".into(),
+        ));
+    }
+
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) => {
+            if !metadata.file_type().is_socket() {
+                return Err(Error::Protocol(format!(
+                    "refusing to replace non-socket path {}",
+                    path.display()
+                )));
+            }
+            match StdUnixStream::connect(&path) {
+                Ok(_) => {
+                    return Err(Error::Backend(
+                        "aw-limiter daemon is already running".into(),
+                    ));
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
+                    ) =>
+                {
+                    fs::remove_file(&path)?
+                }
+                Err(error) => return Err(Error::Io(error)),
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(Error::Io(error)),
+    }
+
+    let listener = UnixListener::bind(&path)?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    Ok(BoundSocket {
+        listener,
+        path: path.to_path_buf(),
+        _lock_file: lock_file,
+    })
+}
+
+fn secure_socket_parent(parent: &Path) -> Result<PathBuf> {
     fs::create_dir_all(parent)?;
     let metadata = fs::symlink_metadata(parent)?;
     if !metadata.file_type().is_dir() {
@@ -104,56 +165,34 @@ pub fn bind_control_socket_at(path: &Path) -> Result<BoundSocket> {
     }
     fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
 
-    let lock_path = path.with_extension("lock");
-    let lock_file = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .mode(0o600)
-        .open(lock_path)?;
-    let lock_result = unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-    if lock_result != 0 {
-        return Err(Error::Backend(
-            "another aw-limiter daemon already holds the runtime lock".into(),
-        ));
+    // Bind through the canonical path after checking every ancestor. This
+    // avoids a path swap through a custom XDG directory under a shared parent.
+    let canonical_parent = fs::canonicalize(parent)?;
+    let metadata = fs::symlink_metadata(&canonical_parent)?;
+    if !metadata.file_type().is_dir() || metadata.uid() != unsafe { libc::getuid() } {
+        return Err(Error::BackendUnavailable(format!(
+            "runtime socket parent {} changed while it was being prepared",
+            parent.display()
+        )));
     }
+    fs::set_permissions(&canonical_parent, fs::Permissions::from_mode(0o700))?;
 
-    match fs::symlink_metadata(path) {
-        Ok(metadata) => {
-            if !metadata.file_type().is_socket() {
-                return Err(Error::Protocol(format!(
-                    "refusing to replace non-socket path {}",
-                    path.display()
-                )));
-            }
-            match StdUnixStream::connect(path) {
-                Ok(_) => {
-                    return Err(Error::Backend(
-                        "aw-limiter daemon is already running".into(),
-                    ));
-                }
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
-                    ) =>
-                {
-                    fs::remove_file(path)?
-                }
-                Err(error) => return Err(Error::Io(error)),
-            }
+    let mut ancestor = canonical_parent.as_path();
+    loop {
+        let metadata = fs::symlink_metadata(ancestor)?;
+        let mode = metadata.permissions().mode();
+        if mode & 0o022 != 0 && mode & 0o1000 == 0 {
+            return Err(Error::BackendUnavailable(format!(
+                "runtime socket ancestor {} is writable by other users without a sticky bit",
+                ancestor.display()
+            )));
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(Error::Io(error)),
+        if ancestor == Path::new("/") {
+            break;
+        }
+        ancestor = ancestor.parent().unwrap_or(Path::new("/"));
     }
-
-    let listener = UnixListener::bind(path)?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-    Ok(BoundSocket {
-        listener,
-        path: path.to_path_buf(),
-        _lock_file: lock_file,
-    })
+    Ok(canonical_parent)
 }
 
 #[cfg(test)]
@@ -208,6 +247,27 @@ mod socket_path_tests {
         let error = bind_control_socket_at(&link.join("control.sock"))
             .expect_err("socket parent symlinks must not be trusted");
         assert!(matches!(error, Error::BackendUnavailable(_)));
+    }
+
+    #[test]
+    fn socket_binding_rejects_a_relative_path() {
+        let error = bind_control_socket_at(Path::new("relative/control.sock"))
+            .expect_err("socket paths must not be relative to the daemon's working directory");
+        assert!(matches!(error, Error::Config(_)));
+    }
+
+    #[test]
+    fn socket_binding_rejects_a_shared_writable_non_sticky_ancestor() {
+        let directory = tempfile::tempdir().unwrap();
+        let shared = directory.path().join("shared");
+        fs::create_dir(&shared).unwrap();
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o777)).unwrap();
+
+        let error = bind_control_socket_at(&shared.join("aw-limiter/runtime/control.sock"))
+            .expect_err("a shared writable ancestor could replace the socket directory");
+
+        assert!(matches!(error, Error::BackendUnavailable(_)));
+        assert!(error.to_string().contains("without a sticky bit"));
     }
 }
 

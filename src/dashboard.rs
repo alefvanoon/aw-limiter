@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, OpenOptions},
     io::Write,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use jiff::Timestamp;
@@ -72,15 +72,10 @@ impl DashboardPolicy {
         }
     }
 
-    pub fn path() -> std::path::PathBuf {
-        let base = std::env::var_os("XDG_CONFIG_HOME")
-            .map(std::path::PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .or_else(|| {
-                std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".config"))
-            })
-            .unwrap_or_else(|| std::path::PathBuf::from(".config"));
-        base.join("aw-limiter").join("dashboard-policy.json")
+    pub fn path() -> Result<PathBuf> {
+        let xdg_config_home = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        resolve_policy_path(xdg_config_home.as_deref(), home.as_deref())
     }
 
     pub fn save_atomic(&self, path: &Path) -> Result<()> {
@@ -158,6 +153,7 @@ impl DashboardPolicy {
     }
 
     pub fn validate_against_profiles(&self) -> Result<()> {
+        self.validate_unique_case_insensitive_keys()?;
         let keys = self.app_profiles.keys().cloned().collect::<BTreeSet<_>>();
         self.validate_against(&keys)?;
         for app in self.focus_apps.iter().chain(self.daily_limits.keys()) {
@@ -172,17 +168,11 @@ impl DashboardPolicy {
                 )));
             }
         }
-        let mut normalized_keys = BTreeSet::new();
         for (key, profile) in &self.app_profiles {
             if key.trim().is_empty() || profile.name.trim().is_empty() {
                 return Err(Error::Config(
                     "application profile names must not be empty".into(),
                 ));
-            }
-            if !normalized_keys.insert(normalize(key)) {
-                return Err(Error::Config(format!(
-                    "application profile `{key}` duplicates another profile name"
-                )));
             }
             if profile.aliases.iter().any(|alias| alias.trim().is_empty()) {
                 return Err(Error::Config(format!(
@@ -195,6 +185,7 @@ impl DashboardPolicy {
 
     pub fn canonicalized(&self, app_keys: &BTreeSet<String>) -> Result<Self> {
         self.validate_against(app_keys)?;
+        self.validate_unique_case_insensitive_keys()?;
         let canonical = app_keys
             .iter()
             .map(|key| (normalize(key), key.clone()))
@@ -217,6 +208,72 @@ impl DashboardPolicy {
             daily_site_limits: self.daily_site_limits.clone(),
             settings: self.settings.clone(),
         })
+    }
+
+    fn validate_unique_case_insensitive_keys(&self) -> Result<()> {
+        let mut profile_keys = BTreeSet::new();
+        for key in self.app_profiles.keys() {
+            if !profile_keys.insert(normalize(key)) {
+                return Err(Error::Config(format!(
+                    "application profile `{key}` duplicates another profile name"
+                )));
+            }
+        }
+
+        let mut limit_keys = BTreeSet::new();
+        for key in self.daily_limits.keys() {
+            if !limit_keys.insert(normalize(key)) {
+                return Err(Error::Config(format!(
+                    "daily limit for `{key}` duplicates another case-insensitive app key"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn resolve_policy_path(xdg_config_home: Option<&Path>, home: Option<&Path>) -> Result<PathBuf> {
+    let base = xdg_config_home
+        .filter(|path| path.is_absolute())
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            home.filter(|path| path.is_absolute())
+                .map(|path| path.join(".config"))
+        })
+        .ok_or_else(|| {
+            Error::Config(
+                "cannot determine dashboard policy path: XDG_CONFIG_HOME or HOME must be an absolute path"
+                    .into(),
+            )
+        })?;
+    Ok(base.join("aw-limiter").join("dashboard-policy.json"))
+}
+
+#[cfg(test)]
+mod policy_path_tests {
+    use super::*;
+
+    #[test]
+    fn policy_path_prefers_an_absolute_xdg_config_home() {
+        assert_eq!(
+            resolve_policy_path(Some(Path::new("/config")), None).unwrap(),
+            Path::new("/config/aw-limiter/dashboard-policy.json")
+        );
+    }
+
+    #[test]
+    fn relative_xdg_config_home_falls_back_to_an_absolute_home() {
+        assert_eq!(
+            resolve_policy_path(Some(Path::new("relative")), Some(Path::new("/home/user")))
+                .unwrap(),
+            Path::new("/home/user/.config/aw-limiter/dashboard-policy.json")
+        );
+    }
+
+    #[test]
+    fn policy_path_rejects_missing_or_relative_home_fallbacks() {
+        assert!(resolve_policy_path(None, None).is_err());
+        assert!(resolve_policy_path(None, Some(Path::new("relative-home"))).is_err());
     }
 }
 
