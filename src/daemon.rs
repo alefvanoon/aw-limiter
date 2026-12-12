@@ -1046,6 +1046,7 @@ mod tests {
             },
             server::serve_connection_with_site_rules,
         },
+        timer::TimerScreen,
         website::bridge::{RuleAcknowledgement, VERSION as WEBSITE_RULES_VERSION},
     };
     use axum::{
@@ -1104,6 +1105,37 @@ mod tests {
         .unwrap();
         acknowledgement.push(b'\n');
         writer.write_all(&acknowledgement).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn daemon_persists_selected_timer_screen() {
+        let directory = tempfile::tempdir().unwrap();
+        let backend = Arc::new(MockBackend::new(vec![]));
+        let mut daemon = Daemon::new(
+            backend,
+            DashboardPolicy::default(),
+            directory.path().join("policy.json"),
+            vec![],
+        )
+        .unwrap();
+        let timer_path = directory.path().join("timer.json");
+        daemon.timer_path = timer_path.clone();
+
+        let view = daemon
+            .timer_request(Some(TimerCommand::SelectView {
+                view: TimerScreen::FocusMode,
+            }))
+            .await
+            .unwrap();
+
+        assert_eq!(view.selected_view, TimerScreen::FocusMode);
+        assert_eq!(
+            Timer::load(&timer_path)
+                .unwrap()
+                .view(Timestamp::now().as_millisecond())
+                .selected_view,
+            TimerScreen::FocusMode
+        );
     }
 
     async fn next_website_evaluation(
