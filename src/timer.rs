@@ -809,9 +809,13 @@ mod tests {
         assert_eq!(timer.expire(deadline + 123_000), Some(TimerMode::Focus));
         assert_eq!(timer.expire(deadline + 124_000), None);
         let view = timer.view(deadline);
+        // Per-day display values are floored separately if the session crosses midnight.
+        assert!(
+            (1499..=1500).contains(&view.week.iter().map(|day| day.focus_seconds).sum::<i64>())
+        );
         assert_eq!(
-            view.week.iter().map(|day| day.focus_seconds).sum::<i64>(),
-            1500
+            timer.days.values().map(|total| total.focus_ms).sum::<i64>(),
+            1500 * 1000
         );
         assert_eq!(view.today.completed, 1);
         assert_eq!(view.phase, TimerPhase::Completed);
