@@ -11,7 +11,15 @@ for executable in xvfb-run i3; do
     fi
 done
 
-xvfb-run -a sh -c '
+runtime_dir=$(mktemp -d "/tmp/aw-limiter-i3-runtime.XXXXXXXX")
+chmod 700 "$runtime_dir"
+cleanup() {
+    rm -rf -- "$runtime_dir"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
+XDG_RUNTIME_DIR="$runtime_dir" xvfb-run -a sh -c '
     set -eu
 
     test_dir=$(mktemp -d)
@@ -23,7 +31,8 @@ xvfb-run -a sh -c '
         fi
         rm -rf -- "$test_dir"
     }
-    trap cleanup EXIT HUP INT TERM
+    trap cleanup EXIT
+    trap "exit 1" HUP INT TERM
 
     cat > "$test_dir/i3.conf" <<EOF
 set \$mod Mod4
