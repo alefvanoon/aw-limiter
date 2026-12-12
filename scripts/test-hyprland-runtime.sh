@@ -12,7 +12,7 @@ for executable in dbus-run-session cargo; do
 done
 
 if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
-    exec dbus-run-session -- "$repo_root/scripts/test-hyprland-runtime.sh" "$@"
+    exec dbus-run-session -- sh "$repo_root/scripts/test-hyprland-runtime.sh" "$@"
 fi
 
 hyprland_binary=${HYPRLAND_BINARY:-}
