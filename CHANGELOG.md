@@ -29,6 +29,8 @@ All notable changes to aw-limiter are documented here. This project follows [Kee
 
 ### Fixed
 
+- Brave website usage now counts only exact known Brave window identifiers, preventing unrelated app names containing “brave” from triggering site limits.
+- Desktop health and doctor no longer report continuous enforcement as available when a backend supports only graceful-close requests.
 - Daily-budget monitor resets no longer clear active restrictions on every same-day rule edit, and known blocks remain enforced when ActivityWatch is unavailable.
 - Local calendar-day calculations now use Jiff's time-zone rules, including days whose midnight is skipped by a DST transition.
 - Daemon-backed desktop inspection and event watching now use the daemon's selected backend, avoiding a second desktop bridge connection; event subscriptions are bounded and close cleanly with the CLI client.

@@ -16,6 +16,11 @@ use crate::{
 
 const API_PREFIX: &str = "api/0/";
 const MAX_RESPONSE_BODY_BYTES: usize = 8 * 1024 * 1024;
+const BRAVE_WINDOW_APP_PATTERN: &str = concat!(
+    r"(?i)^(brave|brave-browser|brave-browser-stable|",
+    r"brave-browser-beta|brave-browser-nightly|brave-browser-dev|",
+    r"brave browser|com[.]brave[.]browser)$"
+);
 
 #[derive(Clone)]
 pub struct ActivityWatchClient {
@@ -425,9 +430,9 @@ fn build_website_usage_query(
     statements.push(format!(
         "window_events = flood(query_bucket({window_bucket}));"
     ));
-    statements.push(
-        "brave_windows = filter_keyvals_regex(window_events, \"app\", \"(?i)(brave)\");".to_owned(),
-    );
+    statements.push(format!(
+        "brave_windows = filter_keyvals_regex(window_events, \"app\", \"{BRAVE_WINDOW_APP_PATTERN}\");"
+    ));
     statements.push(format!("afk_events = query_bucket({afk_bucket});"));
     statements.push("not_afk = filter_keyvals(afk_events, \"status\", [\"not-afk\"]);".to_owned());
     statements.push("active_brave = filter_period_intersect(brave_windows, not_afk);".to_owned());
@@ -703,7 +708,13 @@ mod tests {
     }
 
     #[test]
-    fn website_query_intersects_brave_foreground_and_non_afk_periods() {
+    fn website_query_uses_exact_brave_app_identities_and_excludes_afk_periods() {
+        assert!(BRAVE_WINDOW_APP_PATTERN.starts_with("(?i)^("));
+        assert!(BRAVE_WINDOW_APP_PATTERN.ends_with(")$"));
+        assert!(BRAVE_WINDOW_APP_PATTERN.contains("brave-browser"));
+        assert!(BRAVE_WINDOW_APP_PATTERN.contains("com[.]brave[.]browser"));
+        assert!(!BRAVE_WINDOW_APP_PATTERN.contains(".*"));
+
         let query = build_website_usage_query(&["web".into()], "window", "afk", "a", "b").unwrap();
         let query = query["query"]
             .as_array()
@@ -712,7 +723,10 @@ mod tests {
             .filter_map(Value::as_str)
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(query.contains("filter_keyvals_regex(window_events, \"app\", \"(?i)(brave)\")"));
+        let expected_filter = format!(
+            "filter_keyvals_regex(window_events, \"app\", \"{BRAVE_WINDOW_APP_PATTERN}\");"
+        );
+        assert!(query.contains(&expected_filter));
         assert!(query.contains("filter_period_intersect(brave_windows, not_afk)"));
         assert!(query.contains("split_url_events(web_0)"));
     }

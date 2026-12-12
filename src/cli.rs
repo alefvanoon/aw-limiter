@@ -721,11 +721,7 @@ async fn show_status(json: bool) -> Result<()> {
         }) => (
             backend,
             healthy,
-            healthy
-                && capabilities.list_windows
-                && capabilities.window_events
-                && capabilities.restore
-                && capabilities.can_restrict(),
+            healthy && capabilities.supports_continuous_enforcement(),
             capabilities,
             blocked,
         ),
@@ -934,9 +930,7 @@ async fn doctor(json: bool) -> Result<()> {
     } else {
         None
     };
-    if capabilities.is_some_and(|caps| {
-        !caps.list_windows || !caps.can_restrict() || !caps.restore || !caps.window_events
-    }) {
+    if capabilities.is_some_and(|caps| !caps.supports_continuous_enforcement()) {
         problems
             .push("selected backend lacks one or more continuous enforcement capabilities".into());
     }
