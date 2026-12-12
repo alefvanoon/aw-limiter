@@ -12,6 +12,7 @@ Thanks for helping improve aw-limiter. Keep changes focused, preserve user data,
 - Xvfb, Openbox, and `x11-utils` to run the generic X11 integration test.
 - Xvfb and i3 to run the i3 scratchpad integration test.
 - Sway, XWayland, and a headless-capable wlroots build to run the Sway IPC integration test.
+- A Hyprland binary, `weston-simple-shm`, and `dbus-run-session` to run the native Wayland integration test. CI fetches the pinned compositor from its public Nix cache.
 
 Build and run the automated checks from the repository root:
 
@@ -28,6 +29,7 @@ sh scripts/test-install.sh
 sh scripts/test-x11-runtime.sh
 sh scripts/test-i3-runtime.sh
 sh scripts/test-sway-runtime.sh
+HYPRLAND_BINARY=/path/to/Hyprland AW_LIMITER_WAYLAND_TEST_CLIENT=/usr/bin/weston-simple-shm sh scripts/test-hyprland-runtime.sh
 ```
 
 See [Dependency policy](docs/dependencies.md) for installing cargo-deny and generating the third-party license inventory.

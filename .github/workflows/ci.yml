@@ -173,10 +173,42 @@ jobs:
       - name: Exercise Sway IPC and scratchpad restoration
         run: sh scripts/test-sway-runtime.sh
 
+  hyprland-runtime:
+    name: Hyprland runtime (headless Wayland)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+        with:
+          extra-conf: |
+            substituters = https://hyprland.cachix.org https://cache.nixos.org/
+            trusted-public-keys = hyprland.cachix.org-1:a7pgxzMz7+chwVL3/pzj6jIBMioiJM7ypFP8PwtkuGc= cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=
+
+      - name: Install the native Wayland test client
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends dbus weston
+
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal
+
+      - name: Fetch pinned Hyprland binary
+        run: nix build github:hyprwm/Hyprland/11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947#hyprland --out-link "$RUNNER_TEMP/hyprland" --print-build-logs
+
+      - name: Exercise Hyprland IPC with a native Wayland window
+        env:
+          HYPRLAND_BINARY: ${{ runner.temp }}/hyprland/bin/Hyprland
+          AW_LIMITER_WAYLAND_TEST_CLIENT: /usr/bin/weston-simple-shm
+        run: sh scripts/test-hyprland-runtime.sh
+
   release:
     name: Publish tagged Linux release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [rust, web, dependencies, x11-runtime, i3-runtime, sway-runtime]
+    needs: [rust, web, dependencies, x11-runtime, i3-runtime, sway-runtime, hyprland-runtime]
     runs-on: ubuntu-22.04
     timeout-minutes: 45
     permissions:
