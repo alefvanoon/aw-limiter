@@ -56,5 +56,5 @@ EOF
 
     I3SOCK="$socket" AW_LIMITER_I3_RUNTIME_TEST=1 \
         cargo test --locked --all-features --test x11_runtime \
-        i3_hides_and_restores_a_disposable_window_to_its_original_state -- --nocapture
+        i3_ -- --nocapture
 '

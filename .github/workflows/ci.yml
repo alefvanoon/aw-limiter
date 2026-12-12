@@ -151,7 +151,7 @@ jobs:
       - name: Install Rust toolchain
         run: rustup toolchain install stable --profile minimal
 
-      - name: Exercise i3 scratchpad hide and restore
+      - name: Exercise i3 restoration and daemon timer recovery
         run: sh scripts/test-i3-runtime.sh
 
   release:
