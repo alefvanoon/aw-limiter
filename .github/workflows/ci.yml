@@ -113,10 +113,29 @@ jobs:
           grep -q 'Permission is hereby granted, free of charge' "$RUNNER_TEMP/THIRD_PARTY_NOTICES.html"
           grep -q 'TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION' "$RUNNER_TEMP/THIRD_PARTY_NOTICES.html"
 
+  x11-runtime:
+    name: Generic X11 runtime (Xvfb + Openbox)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install headless X11 and Openbox
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends openbox x11-utils xvfb
+
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal
+
+      - name: Exercise the X11 backend with Openbox
+        run: sh scripts/test-x11-runtime.sh
+
   release:
     name: Publish tagged Linux release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [rust, web, dependencies]
+    needs: [rust, web, dependencies, x11-runtime]
     runs-on: ubuntu-22.04
     timeout-minutes: 45
     permissions:

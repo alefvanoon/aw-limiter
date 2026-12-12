@@ -252,13 +252,14 @@ cargo build --locked --release --all-features --bins
 cargo deny --locked --all-features check
 sh scripts/test-web.sh
 sh scripts/test-install.sh
+sh scripts/test-x11-runtime.sh
 ```
 
-Install `cargo-deny` using the steps in [`docs/dependencies.md`](docs/dependencies.md) before running the dependency policy check. The complete desktop and website integration matrix requires the appropriate graphical session, ActivityWatch, and Brave. Consult [`ARCHITECTURE.md`](ARCHITECTURE.md) and [`docs/manual-test-matrix.md`](docs/manual-test-matrix.md) before changing backend behavior. CI checks the declared Rust 1.89 floor and stable; its passing checks are the release baseline.
+The headless X11 runtime test requires Xvfb, Openbox, and `x11-utils`; CI installs these dependencies. Install `cargo-deny` using the steps in [`docs/dependencies.md`](docs/dependencies.md) before running the dependency policy check. The remaining desktop and website integration matrix requires the appropriate graphical session, ActivityWatch, and Brave. Consult [`ARCHITECTURE.md`](ARCHITECTURE.md) and [`docs/manual-test-matrix.md`](docs/manual-test-matrix.md) before changing backend behavior. CI checks the declared Rust 1.89 floor and stable; its passing checks are the release baseline.
 
 ## Releases
 
-Tagged `vX.Y.Z` releases are built only after the Rust and browser/bridge CI jobs pass. The release workflow checks that the tag matches `Cargo.toml`, then publishes an `x86_64-unknown-linux-gnu` archive and SHA-256 checksum. Source builds remain available for other architectures. Review [`RELEASING.md`](RELEASING.md) and the [manual desktop matrix](docs/manual-test-matrix.md) before tagging; a green build does not replace runtime verification in each advertised desktop session.
+Tagged `vX.Y.Z` releases are built only after the Rust, browser/bridge, dependency, and headless Openbox/X11 CI jobs pass. The release workflow checks that the tag matches `Cargo.toml`, then publishes an `x86_64-unknown-linux-gnu` archive and SHA-256 checksum. Source builds remain available for other architectures. Review [`RELEASING.md`](RELEASING.md) and the [manual desktop matrix](docs/manual-test-matrix.md) before tagging; a green build does not replace runtime verification in each advertised desktop session.
 
 Rust dependency security and license checks run in CI. Release archives include a generated [third-party dependency inventory and license texts](docs/dependencies.md).
 
