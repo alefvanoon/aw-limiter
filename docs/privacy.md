@@ -16,7 +16,7 @@ Hyprland crash recovery stores an owner-only receipt under `$XDG_STATE_HOME/aw-l
 
 ## Local state
 
-The dashboard policy stores selected application identifiers, website hostnames, ActivityWatch connection settings, and restriction rules under `$XDG_CONFIG_HOME/aw-limiter/` (or `~/.config/aw-limiter/`). Timer preferences and history are stored under `$XDG_STATE_HOME/aw-limiter/` (or `~/.local/state/aw-limiter/`). Runtime IPC and the daemon lock are stored under `$XDG_RUNTIME_DIR/aw-limiter/` where available.
+The dashboard policy stores selected application identifiers, website hostnames, ActivityWatch connection settings, and restriction rules under `$XDG_CONFIG_HOME/aw-limiter/` (or `~/.config/aw-limiter/`). Timer preferences and history are stored under `$XDG_STATE_HOME/aw-limiter/` (or `~/.local/state/aw-limiter/`). Runtime IPC and the daemon lock are stored under `$XDG_RUNTIME_DIR/aw-limiter/`; if `XDG_RUNTIME_DIR` is unset or relative, they use `$XDG_STATE_HOME/aw-limiter/runtime/` or `~/.local/state/aw-limiter/runtime/`.
 
 The control socket and dashboard are local to the current user session. The dashboard binds to loopback. The daemon does not expose a TCP management API.
 
