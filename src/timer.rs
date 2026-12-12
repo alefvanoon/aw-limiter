@@ -2,6 +2,7 @@ use std::{
     collections::BTreeMap,
     ffi::OsStr,
     fs,
+    io::Read,
     path::{Path, PathBuf},
 };
 
@@ -14,6 +15,7 @@ use crate::{
 };
 
 const MINUTE_MS: i64 = 60_000;
+const MAX_TIMER_STATE_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -219,13 +221,21 @@ impl Timer {
     }
 
     pub(crate) fn load(path: &Path) -> Result<Self> {
-        let contents = match fs::read(path) {
-            Ok(bytes) => bytes,
+        let file = match fs::File::open(path) {
+            Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(Self::default());
             }
             Err(error) => return Err(error.into()),
         };
+        let mut contents = Vec::new();
+        file.take(MAX_TIMER_STATE_BYTES as u64 + 1)
+            .read_to_end(&mut contents)?;
+        if contents.len() > MAX_TIMER_STATE_BYTES {
+            return Err(Error::Config(
+                "persisted timer state exceeds the 4 MiB size limit".into(),
+            ));
+        }
         let timer: Self = serde_json::from_slice(&contents)?;
         timer.durations.validate()?;
         let daily_totals_valid = timer.days.iter().all(|(date, total)| {
@@ -1278,6 +1288,30 @@ mod tests {
             assert!(quarantined_path.exists());
             assert_eq!(fs::read(quarantined_path).unwrap(), contents);
         }
+    }
+
+    #[test]
+    fn oversized_timer_state_is_bounded_and_quarantined() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("timer.json");
+        let contents = vec![b' '; MAX_TIMER_STATE_BYTES + 1];
+        fs::write(&path, &contents).unwrap();
+
+        assert!(matches!(
+            Timer::load(&path),
+            Err(Error::Config(message)) if message.contains("size limit")
+        ));
+
+        let (timer, quarantined_path) = Timer::load_for_daemon(&path).unwrap();
+        assert_eq!(
+            serde_json::to_value(timer).unwrap(),
+            serde_json::to_value(Timer::default()).unwrap()
+        );
+        let quarantined_path = quarantined_path.expect("oversized state should be preserved");
+        assert_eq!(
+            fs::metadata(quarantined_path).unwrap().len(),
+            contents.len() as u64
+        );
     }
 
     #[test]
