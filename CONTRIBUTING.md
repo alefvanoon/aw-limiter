@@ -9,6 +9,7 @@ Thanks for helping improve aw-limiter. Keep changes focused, preserve user data,
 - cargo-deny 0.20.2 for dependency advisory, license, source, and version checks.
 - A Linux graphical session for desktop backend runtime checks.
 - Xvfb, Openbox, and `x11-utils` to run the generic X11 integration test.
+- Xvfb and i3 to run the i3 scratchpad integration test.
 
 Build and run the automated checks from the repository root:
 
@@ -22,6 +23,7 @@ cargo deny --locked --all-features check
 sh scripts/test-web.sh
 sh scripts/test-install.sh
 sh scripts/test-x11-runtime.sh
+sh scripts/test-i3-runtime.sh
 ```
 
 See [Dependency policy](docs/dependencies.md) for installing cargo-deny and generating the third-party license inventory.

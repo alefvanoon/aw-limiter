@@ -1,8 +1,10 @@
 use std::{error::Error, process, time::Duration};
 
 use aw_limiter::desktop::{
-    backend::{DesktopBackend, RestrictionStrategy},
+    backend::{DesktopBackend, RestrictionStrategy, WindowEventStream},
+    backends::i3_sway::I3SwayBackend,
     backends::x11::X11Backend,
+    detection::BackendKind,
     model::{Window, WindowEvent, WindowId},
 };
 use aw_limiter::error::Error as BackendError;
@@ -111,17 +113,7 @@ async fn x11_backend_discovers_events_and_capability_aware_restriction() {
 
     let mut events = backend.subscribe().await.expect("subscribe to X11 events");
     let test_window = TestWindow::create().expect("create a disposable X11 window");
-    let discovered = timeout(Duration::from_secs(5), async {
-        loop {
-            match events.recv().await {
-                Some(WindowEvent::Opened(window)) if is_test_window(&window) => break window,
-                Some(_) => {}
-                None => panic!("X11 event subscription closed before the window opened"),
-            }
-        }
-    })
-    .await
-    .expect("Openbox should report the mapped test window");
+    let discovered = wait_for_opened_test_window(&mut events, "X11").await;
 
     assert_eq!(discovered.instance.as_deref(), Some(TEST_INSTANCE));
     assert_eq!(discovered.class.as_deref(), Some(TEST_CLASS));
@@ -163,6 +155,100 @@ async fn x11_backend_discovers_events_and_capability_aware_restriction() {
     }
 
     drop(test_window);
+}
+
+#[tokio::test]
+async fn i3_hides_and_restores_a_disposable_window_to_its_original_state() {
+    if std::env::var_os("AW_LIMITER_I3_RUNTIME_TEST").is_none() {
+        eprintln!("skipping i3 runtime test; use scripts/test-i3-runtime.sh to enable it");
+        return;
+    }
+
+    let socket = std::env::var_os("I3SOCK").expect("I3SOCK must identify the active i3 session");
+    let backend = I3SwayBackend::connect(socket.into(), BackendKind::I3)
+        .await
+        .expect("connect to the active i3 IPC socket");
+    assert!(backend.capabilities().list_windows);
+    assert!(backend.capabilities().window_events);
+    assert!(backend.capabilities().hide);
+    assert!(backend.capabilities().restore);
+
+    let mut events = backend
+        .subscribe()
+        .await
+        .expect("subscribe to i3 window events");
+    let test_window = TestWindow::create().expect("create a disposable X11 window");
+    let opened = wait_for_opened_test_window(&mut events, "i3").await;
+    let discovered = backend
+        .list_windows()
+        .await
+        .expect("take a fresh i3 tree snapshot")
+        .into_iter()
+        .find(|window| window.id == opened.id)
+        .expect("the opened test window should exist in the current tree");
+    let original_workspace = discovered
+        .workspace
+        .clone()
+        .expect("i3 test window should belong to a workspace");
+    let original_floating = discovered
+        .floating
+        .expect("i3 test window should report its floating state");
+    assert!(!discovered.scratchpad);
+    assert!(!discovered.managed_hidden);
+
+    let receipt = backend
+        .restrict_snapshot_window(&discovered, RestrictionStrategy::Auto)
+        .await
+        .expect("move the test window into i3's scratchpad");
+    wait_for_i3_window(&backend, &discovered.id, true).await;
+
+    backend
+        .restore_window(&receipt)
+        .await
+        .expect("restore the test window using its ownership receipt");
+    let restored = wait_for_i3_window(&backend, &discovered.id, false).await;
+    assert_eq!(
+        restored.workspace.as_deref(),
+        Some(original_workspace.as_str())
+    );
+    assert_eq!(restored.floating, Some(original_floating));
+
+    drop(test_window);
+}
+
+async fn wait_for_opened_test_window(events: &mut WindowEventStream, backend: &str) -> Window {
+    timeout(Duration::from_secs(5), async {
+        loop {
+            match events.recv().await {
+                Some(WindowEvent::Opened(window)) if is_test_window(&window) => break window,
+                Some(_) => {}
+                None => panic!("{backend} event subscription closed before the window opened"),
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{backend} did not report the mapped test window"))
+}
+
+async fn wait_for_i3_window(backend: &I3SwayBackend, id: &WindowId, hidden: bool) -> Window {
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(window) = backend
+                .list_windows()
+                .await
+                .expect("list i3 windows while waiting for scratchpad state")
+                .into_iter()
+                .find(|window| &window.id == id)
+                && window.managed_hidden == hidden
+                && window.scratchpad == hidden
+            {
+                return window;
+            }
+            sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("i3 did not reach managed_hidden={hidden}"))
 }
 
 fn is_test_window(window: &Window) -> bool {
