@@ -53,6 +53,7 @@ All notable changes to aw-limiter are documented here. This project follows [Kee
 - Paused Focus Mode countdowns now report elapsed time correctly after persistence and resume.
 - Focus close requests can be retried after the user leaves and refocuses a restricted application.
 - Failed Brave rule replacements clear aw-limiter-owned stale session rules and report cleanup failures.
+- Generic X11 snapshots now treat core `BadWindow` replies as normal close races, skipping vanished clients while preserving other property-read failures.
 - i3/Sway tree parsing retains real window leaves with missing app identifiers while continuing to exclude structural containers and title-based matching.
 - Daemon errors retain their typed kind over CLI IPC, so unsupported backend operations return the documented exit code instead of a generic protocol failure.
 - ActivityWatch response bodies are size-limited before JSON decoding, and its requests bypass system proxy variables so localhost usage and bearer credentials stay local.

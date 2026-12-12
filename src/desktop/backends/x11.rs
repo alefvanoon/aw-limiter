@@ -17,12 +17,14 @@ use uuid::Uuid;
 use x11rb::{
     CURRENT_TIME, NONE,
     connection::Connection,
+    errors::ReplyError,
     protocol::xproto::{
         Atom, AtomEnum, ClientMessageEvent, ConnectionExt as _, EventMask, PropMode,
         Window as XWindow,
     },
     rust_connection::RustConnection,
     wrapper::ConnectionExt as _,
+    x11_utils::X11Error,
 };
 
 use crate::{
@@ -37,6 +39,7 @@ use crate::{
 const EVENT_QUEUE_CAPACITY: usize = 128;
 const MAX_PROPERTY_ITEMS: u32 = 65_536;
 const ICONIC_STATE: u32 = 3;
+const BAD_WINDOW_ERROR_CODE: u8 = 3;
 
 #[derive(Clone, Copy)]
 struct Atoms {
@@ -315,7 +318,9 @@ impl X11Connection {
         for xid in client_ids.into_iter().filter(|window| *window != NONE) {
             match self.read_window(xid, active, &desktop_names) {
                 Ok(window) => windows.push(window),
-                Err(Error::Backend(message)) if message.contains("BadWindow") => continue,
+                // EWMH's client list and property reads are separate requests. A client can
+                // disappear between them, which is an ordinary window-close race.
+                Err(Error::WindowGone(_)) => continue,
                 Err(error) => return Err(error),
             }
         }
@@ -478,9 +483,7 @@ impl X11Connection {
         let current = self
             .read_window(xid, self.active_window(), &self.desktop_names()?)
             .map_err(|error| match error {
-                Error::Backend(message) if message.contains("BadWindow") => {
-                    Error::WindowGone(expected.id.to_string())
-                }
+                Error::WindowGone(_) => Error::WindowGone(expected.id.to_string()),
                 other => other,
             })?;
         if !expected.same_application_identity(&current) {
@@ -1070,7 +1073,7 @@ fn property_u32(
         .get_property(false, window, property, type_, 0, MAX_PROPERTY_ITEMS)
         .map_err(|error| backend_error("reading X11 window property", error))?
         .reply()
-        .map_err(|error| backend_error("reading X11 window property", error))?;
+        .map_err(|error| property_reply_error(window, error))?;
     Ok(reply
         .value32()
         .map(|values| values.collect())
@@ -1087,8 +1090,23 @@ fn property_bytes(
         .get_property(false, window, property, type_, 0, MAX_PROPERTY_ITEMS)
         .map_err(|error| backend_error("reading X11 window property", error))?
         .reply()
-        .map_err(|error| backend_error("reading X11 window property", error))?;
+        .map_err(|error| property_reply_error(window, error))?;
     Ok(reply.value)
+}
+
+fn property_reply_error(window: XWindow, error: ReplyError) -> Error {
+    match error {
+        ReplyError::X11Error(error) if is_bad_window_error(&error) => window_gone(window),
+        other => backend_error("reading X11 window property", other),
+    }
+}
+
+fn is_bad_window_error(error: &X11Error) -> bool {
+    error.error_code == BAD_WINDOW_ERROR_CODE
+}
+
+fn window_gone(window: XWindow) -> Error {
+    Error::WindowGone(format!("X11 window {window:#x}"))
 }
 
 fn nonempty_text(value: impl AsRef<[u8]>) -> Option<String> {
@@ -1233,6 +1251,38 @@ mod tests {
     fn nonempty_text_handles_nuls_and_whitespace() {
         assert_eq!(nonempty_text(b"\0Firefox\0"), Some("Firefox".into()));
         assert_eq!(nonempty_text(b"\0  \0"), None);
+    }
+
+    #[test]
+    fn stale_window_property_errors_are_distinguished_from_other_x11_errors() {
+        let bad_window = X11Error {
+            error_kind: x11rb::protocol::ErrorKind::Window,
+            error_code: BAD_WINDOW_ERROR_CODE,
+            sequence: 1,
+            bad_value: 42,
+            minor_opcode: 0,
+            major_opcode: 20,
+            extension_name: None,
+            request_name: Some("GetProperty"),
+        };
+        assert!(matches!(
+            property_reply_error(42, ReplyError::X11Error(bad_window)),
+            Error::WindowGone(_)
+        ));
+        let other_error = X11Error {
+            error_kind: x11rb::protocol::ErrorKind::Window,
+            error_code: 4,
+            sequence: 1,
+            bad_value: 42,
+            minor_opcode: 0,
+            major_opcode: 20,
+            extension_name: None,
+            request_name: Some("GetProperty"),
+        };
+        assert!(matches!(
+            property_reply_error(42, ReplyError::X11Error(other_error)),
+            Error::Backend(message) if message.contains("error_code: 4")
+        ));
     }
 
     #[test]
