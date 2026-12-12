@@ -49,4 +49,6 @@ The normal Brave sandbox launch was rechecked on 2026-12-12 using /usr/bin/brave
 
 ## ActivityWatch policy checks
 
+On 2026-12-12, a read-only query of one day of local window events returned the Brave identifier Brave-browser. The result included app identifiers only, without window titles or website URLs; the anchored case-insensitive allowlist covers this identifier.
+
 The current localhost ActivityWatch metadata, AFK-filtered active-usage query, daemon budget-monitor health, and doctor output have been runtime-verified with a synthetic app alias. Before calling threshold enforcement runtime-verified, configure a harmless real application alias and a low daily limit, then confirm the daemon blocks it at the threshold, excludes AFK periods, retains a known block during an AW outage, and updates after the next local-day rollover. This full policy flow has unit coverage but has not been exercised against a real application window.
