@@ -37,7 +37,7 @@ The daemon owns the focus session and restrictions. The CLI and dashboard commun
 
 aw-limiter is a voluntary productivity tool, not a security sandbox. It does not prevent a user from stopping the daemon, using another browser, or moving windows manually.
 
-The daemon requires no root privileges. Its control socket is stored under `$XDG_RUNTIME_DIR/aw-limiter/control.sock` and created with owner-only permissions. If `XDG_RUNTIME_DIR` is unavailable, aw-limiter uses `$XDG_STATE_HOME/aw-limiter/runtime/control.sock`, or `~/.local/state/aw-limiter/runtime/control.sock` when `XDG_STATE_HOME` is unset. The dashboard binds to loopback on an ephemeral port and requires a same-origin session cookie for changes.
+The daemon requires no root privileges. Its control socket is stored under `$XDG_RUNTIME_DIR/aw-limiter/control.sock` and created with owner-only permissions. If `XDG_RUNTIME_DIR` is unset or non-absolute, aw-limiter uses `$XDG_STATE_HOME/aw-limiter/runtime/control.sock` when `XDG_STATE_HOME` is absolute, otherwise `~/.local/state/aw-limiter/runtime/control.sock`. The dashboard binds to loopback on an ephemeral port and requires a same-origin session cookie for changes.
 
 ActivityWatch API keys are sent to loopback endpoints over HTTP or to remote endpoints only over HTTPS. The client rejects remote HTTP endpoints and does not follow redirects.
 
@@ -218,9 +218,9 @@ See the [manual test matrix](docs/manual-test-matrix.md) for detailed verificati
 
 ## Configuration
 
-All user-facing settings are managed in the dashboard. No TOML file needs to be created or edited. The policy is stored at `$XDG_CONFIG_HOME/aw-limiter/dashboard-policy.json`, or `~/.config/aw-limiter/dashboard-policy.json` when `XDG_CONFIG_HOME` is unset. The policy file is owner-only. Timer preferences and session totals are stored in the XDG state directory.
+All user-facing settings are managed in the dashboard. No TOML file needs to be created or edited. The policy is stored at `$XDG_CONFIG_HOME/aw-limiter/dashboard-policy.json` when `XDG_CONFIG_HOME` is absolute, or `~/.config/aw-limiter/dashboard-policy.json` otherwise. The policy file is owner-only. Timer preferences and session totals are stored under absolute `$XDG_STATE_HOME/aw-limiter/`, or `~/.local/state/aw-limiter/` when `XDG_STATE_HOME` is unset or non-absolute.
 
-The daemon uses `$XDG_RUNTIME_DIR/aw-limiter/control.sock` for local IPC, falling back to the XDG state directory if needed, and holds a per-user single-instance lock. The dashboard uses an ephemeral loopback-only port while the daemon is running; the port changes after restart.
+The daemon stores its local IPC socket and per-user single-instance lock at the socket path described above. The dashboard uses an ephemeral loopback-only port while the daemon is running; the port changes after restart.
 
 ## Troubleshooting
 
