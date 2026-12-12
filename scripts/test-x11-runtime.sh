@@ -35,5 +35,6 @@ xvfb-run -a sh -c '
         exit 1
     fi
 
-    AW_LIMITER_X11_RUNTIME_TEST=1 cargo test --locked --all-features --test x11_runtime -- --nocapture
+    AW_LIMITER_X11_RUNTIME_TEST=1 AW_LIMITER_X11_REQUIRE_MINIMIZE=1 \
+        cargo test --locked --all-features --test x11_runtime -- --nocapture
 '

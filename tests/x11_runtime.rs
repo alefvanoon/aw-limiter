@@ -5,6 +5,7 @@ use aw_limiter::desktop::{
     backends::x11::X11Backend,
     model::{Window, WindowEvent, WindowId},
 };
+use aw_limiter::error::Error as BackendError;
 use tokio::time::{sleep, timeout};
 use x11rb::{
     COPY_FROM_PARENT,
@@ -87,19 +88,26 @@ impl Drop for TestWindow {
 }
 
 #[tokio::test]
-async fn openbox_discovers_minimizes_and_restores_an_x11_window() {
+async fn x11_backend_discovers_events_and_capability_aware_restriction() {
     if std::env::var_os("AW_LIMITER_X11_RUNTIME_TEST").is_none() {
-        eprintln!("skipping Openbox runtime test; use scripts/test-x11-runtime.sh to enable it");
+        eprintln!("skipping X11 runtime test; use scripts/test-x11-runtime.sh to enable it");
         return;
     }
 
-    let backend = X11Backend::connect(None)
+    let display = std::env::var("DISPLAY").ok();
+    let backend = X11Backend::connect(display)
         .await
-        .expect("connect to the Openbox managed X11 display");
+        .expect("connect to the EWMH-managed X11 display");
     assert!(backend.capabilities().list_windows);
     assert!(backend.capabilities().window_events);
-    assert!(backend.capabilities().minimize);
     assert!(backend.capabilities().restore);
+    let require_minimize = std::env::var_os("AW_LIMITER_X11_REQUIRE_MINIMIZE").is_some();
+    if require_minimize {
+        assert!(
+            backend.capabilities().minimize,
+            "the Openbox runtime job must advertise ICCCM minimize support"
+        );
+    }
 
     let mut events = backend.subscribe().await.expect("subscribe to X11 events");
     let test_window = TestWindow::create().expect("create a disposable X11 window");
@@ -124,17 +132,35 @@ async fn openbox_discovers_minimizes_and_restores_an_x11_window() {
         .expect("list EWMH application windows");
     assert!(listed.iter().any(|window| window.id == discovered.id));
 
-    let receipt = backend
+    let restriction = backend
         .restrict_snapshot_window(&discovered, RestrictionStrategy::Auto)
-        .await
-        .expect("minimize the discovered test window");
-    wait_for_minimized(&backend, &discovered.id, true).await;
+        .await;
+    if backend.capabilities().minimize {
+        let receipt = restriction.expect("minimize the discovered test window");
+        wait_for_minimized(&backend, &discovered.id, true).await;
 
-    backend
-        .restore_window(&receipt)
-        .await
-        .expect("restore the window owned by the restriction receipt");
-    wait_for_minimized(&backend, &discovered.id, false).await;
+        backend
+            .restore_window(&receipt)
+            .await
+            .expect("restore the window owned by the restriction receipt");
+        wait_for_minimized(&backend, &discovered.id, false).await;
+    } else {
+        assert!(
+            matches!(restriction, Err(BackendError::UnsupportedOperation(_))),
+            "a WM without minimize support must report an explicit unsupported-operation error"
+        );
+        assert_ne!(
+            backend
+                .list_windows()
+                .await
+                .expect("list X11 windows after unsupported restriction")
+                .into_iter()
+                .find(|window| window.id == discovered.id)
+                .and_then(|window| window.minimized),
+            Some(true),
+            "an unsupported restriction must not minimize the window"
+        );
+    }
 
     drop(test_window);
 }
