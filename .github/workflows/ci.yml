@@ -43,6 +43,9 @@ jobs:
       - name: Run Rust tests
         run: cargo +"${{ matrix.toolchain }}" test --locked --all-targets --all-features
 
+      - name: Test release changelog validation
+        run: python3 scripts/test-release-changelog.py
+
       - name: Check timer and budget dates across time zones
         env:
           RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
@@ -161,27 +164,29 @@ jobs:
       contents: write
     env:
       TAG_NAME: ${{ github.ref_name }}
+      RUST_RELEASE_TOOLCHAIN: "1.100.1"
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Rust toolchain
-        run: rustup toolchain install stable --profile minimal
+        run: rustup toolchain install "$RUST_RELEASE_TOOLCHAIN" --profile minimal
 
       - name: Check tag matches Cargo version
         run: |
-          version="$(cargo +stable metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "aw-limiter") | .version')"
+          version="$(cargo +"$RUST_RELEASE_TOOLCHAIN" metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "aw-limiter") | .version')"
           test "v${version}" = "$TAG_NAME"
+          python3 scripts/check-release-changelog.py "$version" CHANGELOG.md
 
       - name: Build release binaries
-        run: cargo +stable build --locked --release --all-features --bins
+        run: cargo +"$RUST_RELEASE_TOOLCHAIN" build --locked --release --all-features --bins
 
       - name: Install license tools and generate third-party reports
         run: |
-          cargo +stable install --locked --version 0.20.2 cargo-deny
-          cargo +stable install --locked --version 0.9.3 --features cli cargo-about
-          cargo deny --locked --all-features list --format tsv > THIRD_PARTY_LICENSES.tsv
-          cargo about generate --locked --all-features --fail --config about.toml \
+          cargo +"$RUST_RELEASE_TOOLCHAIN" install --locked --version 0.20.2 cargo-deny
+          cargo +"$RUST_RELEASE_TOOLCHAIN" install --locked --version 0.9.3 --features cli cargo-about
+          cargo +"$RUST_RELEASE_TOOLCHAIN" deny --locked --all-features list --format tsv > THIRD_PARTY_LICENSES.tsv
+          cargo +"$RUST_RELEASE_TOOLCHAIN" about generate --locked --all-features --fail --config about.toml \
             --output-file THIRD_PARTY_NOTICES.html about.hbs
 
       - name: Package Linux assets and checksums
@@ -190,6 +195,13 @@ jobs:
           mkdir -p "dist/${package}/bin" "dist/${package}/extensions/brave" "dist/${package}/extensions/kwin/contents/code" "dist/${package}/docs" "dist/${package}/integrations/systemd" "dist/${package}/scripts"
           install -m 755 target/release/aw-limiter "dist/${package}/bin/aw-limiter"
           install -m 755 target/release/aw-limiter-native-host "dist/${package}/bin/aw-limiter-native-host"
+          {
+            printf 'version=%s\n' "${TAG_NAME#v}"
+            printf 'source_revision=%s\n' "$GITHUB_SHA"
+            printf 'target=%s\n' "x86_64-unknown-linux-gnu"
+            printf 'rustc=%s\n' "$(rustc +"$RUST_RELEASE_TOOLCHAIN" --version)"
+            printf 'cargo=%s\n' "$(cargo +"$RUST_RELEASE_TOOLCHAIN" --version)"
+          } > "dist/${package}/BUILD_INFO.txt"
           cp README.md CHANGELOG.md LICENSE ARCHITECTURE.md SECURITY.md RELEASING.md CONTRIBUTING.md "dist/${package}/"
           install -m 644 THIRD_PARTY_LICENSES.tsv "dist/${package}/THIRD_PARTY_LICENSES.tsv"
           install -m 644 THIRD_PARTY_NOTICES.html "dist/${package}/THIRD_PARTY_NOTICES.html"
@@ -226,7 +238,7 @@ jobs:
               docs/manual-test-matrix.md \
               integrations/systemd/aw-limiter.service \
               scripts/uninstall.sh \
-              README.md LICENSE ARCHITECTURE.md SECURITY.md RELEASING.md CONTRIBUTING.md THIRD_PARTY_LICENSES.tsv THIRD_PARTY_NOTICES.html
+              README.md LICENSE ARCHITECTURE.md SECURITY.md RELEASING.md CONTRIBUTING.md BUILD_INFO.txt THIRD_PARTY_LICENSES.tsv THIRD_PARTY_NOTICES.html
             do
               grep -qx "${package}/${path}" contents.txt
             done

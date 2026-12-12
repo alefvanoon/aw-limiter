@@ -24,6 +24,7 @@ All notable changes to aw-limiter are documented here. This project follows [Kee
 - Updated the locked Serde crates to 1.0.230 to avoid the yanked 1.0.229 release.
 - Release archives omit the GNOME Shell prototype until a specific Shell major has been runtime-tested.
 - CI checks the Rust dependency advisory, license, source, and duplicate-version policy; release verification checks archive contents, ELF architecture, and the glibc 2.35 compatibility ceiling.
+- Tagged releases use a fixed Rust toolchain, include compiler and source revision metadata, and require a completed dated changelog section.
 - Architecture and design notes distinguish the runtime-only manual Focus switch from persisted timer sessions and accurately describe the isolated Brave/AW runtime checks.
 
 ### Fixed
@@ -54,6 +55,7 @@ All notable changes to aw-limiter are documented here. This project follows [Kee
 - Focus close requests can be retried after the user leaves and refocuses a restricted application.
 - Failed Brave rule replacements clear aw-limiter-owned stale session rules and report cleanup failures.
 - Generic X11 snapshots now treat core `BadWindow` replies as normal close races, skipping vanished clients while preserving other property-read failures.
+- Invalid persisted timer data is preserved under a unique quarantine filename so daemon startup and application enforcement can continue with a fresh timer state.
 - i3/Sway tree parsing retains real window leaves with missing app identifiers while continuing to exclude structural containers and title-based matching.
 - Daemon errors retain their typed kind over CLI IPC, so unsupported backend operations return the documented exit code instead of a generic protocol failure.
 - ActivityWatch response bodies are size-limited before JSON decoding, and its requests bypass system proxy variables so localhost usage and bearer credentials stay local.

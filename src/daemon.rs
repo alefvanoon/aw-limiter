@@ -154,7 +154,14 @@ pub async fn run_with_backend(requested_backend: BackendKind) -> Result<()> {
     let mut daemon = Daemon::new(backend, policy, policy_path, catalog)?;
     daemon.installed = installed;
     daemon.windows = windows;
-    daemon.timer = Timer::load(&daemon.timer_path)?;
+    let (timer, quarantined_timer_path) = Timer::load_for_daemon(&daemon.timer_path)?;
+    daemon.timer = timer;
+    if let Some(path) = quarantined_timer_path {
+        warn!(
+            path = %path.display(),
+            "invalid timer state was preserved; continuing with a fresh timer"
+        );
+    }
     daemon.settle_timer().await;
     if daemon.timer.enforcing_focus()
         && let Err(error) = daemon.sync_focus().await

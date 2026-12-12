@@ -5,6 +5,7 @@ Thanks for helping improve aw-limiter. Keep changes focused, preserve user data,
 ## Development setup
 
 - Rust 1.89 or newer with Cargo.
+- Python 3 for release changelog validation tests.
 - Node.js 22.13 or newer for dashboard, Brave, and KWin bridge tests.
 - cargo-deny 0.20.2 for dependency advisory, license, source, and version checks.
 - A Linux graphical session for desktop backend runtime checks.
@@ -17,6 +18,7 @@ Build and run the automated checks from the repository root:
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked --all-targets --all-features
+python3 scripts/test-release-changelog.py
 sh scripts/test-timezones.sh
 cargo build --locked --release --all-features --bins
 cargo deny --locked --all-features check

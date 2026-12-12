@@ -323,6 +323,20 @@ impl Timer {
         Ok(timer)
     }
 
+    pub(crate) fn load_for_daemon(path: &Path) -> Result<(Self, Option<PathBuf>)> {
+        match Self::load(path) {
+            Ok(timer) => Ok((timer, None)),
+            Err(Error::Json(_)) | Err(Error::Config(_)) => {
+                let file_stem = path.file_stem().and_then(OsStr::to_str).unwrap_or("timer");
+                let quarantined_path = path
+                    .with_file_name(format!("{file_stem}.corrupt-{}.json", uuid::Uuid::new_v4()));
+                fs::rename(path, &quarantined_path)?;
+                Ok((Self::default(), Some(quarantined_path)))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     pub(crate) fn save(&self, path: &Path) -> Result<()> {
         save_json_atomic(path, self)
     }
@@ -1240,6 +1254,41 @@ mod tests {
             rejected.push(matches!(Timer::load(&path), Err(Error::Config(_))));
         }
         assert_eq!(rejected, [true, true]);
+    }
+
+    #[test]
+    fn daemon_timer_load_quarantines_corrupt_state_and_starts_fresh() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut invalid_state = serde_json::to_value(Timer::default()).unwrap();
+        invalid_state["durations"]["focus"] = serde_json::json!(0);
+        let cases = [
+            ("malformed", b"{".to_vec()),
+            ("invalid", serde_json::to_vec(&invalid_state).unwrap()),
+        ];
+        let default_state = serde_json::to_value(Timer::default()).unwrap();
+
+        for (name, contents) in cases {
+            let path = directory.path().join(format!("{name}.json"));
+            fs::write(&path, &contents).unwrap();
+
+            let (timer, quarantined_path) = Timer::load_for_daemon(&path).unwrap();
+            assert_eq!(serde_json::to_value(timer).unwrap(), default_state);
+            assert!(!path.exists(), "invalid state should be moved aside");
+            let quarantined_path = quarantined_path.expect("recovery should report the backup");
+            assert!(quarantined_path.exists());
+            assert_eq!(fs::read(quarantined_path).unwrap(), contents);
+        }
+    }
+
+    #[test]
+    fn daemon_timer_load_reports_file_access_errors_without_quarantine() {
+        let directory = tempfile::tempdir().unwrap();
+        let parent = directory.path().join("not-a-directory");
+        fs::write(&parent, b"keep this file").unwrap();
+        let path = parent.join("timer.json");
+
+        assert!(matches!(Timer::load_for_daemon(&path), Err(Error::Io(_))));
+        assert_eq!(fs::read(parent).unwrap(), b"keep this file");
     }
 
     #[test]
