@@ -11,6 +11,7 @@ Thanks for helping improve aw-limiter. Keep changes focused, preserve user data,
 - A Linux graphical session for desktop backend runtime checks.
 - Xvfb, Openbox, and `x11-utils` to run the generic X11 integration test.
 - Xvfb and i3 to run the i3 scratchpad integration test.
+- Sway, XWayland, and a headless-capable wlroots build to run the Sway IPC integration test.
 
 Build and run the automated checks from the repository root:
 
@@ -26,6 +27,7 @@ sh scripts/test-web.sh
 sh scripts/test-install.sh
 sh scripts/test-x11-runtime.sh
 sh scripts/test-i3-runtime.sh
+sh scripts/test-sway-runtime.sh
 ```
 
 See [Dependency policy](docs/dependencies.md) for installing cargo-deny and generating the third-party license inventory.

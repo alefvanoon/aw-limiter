@@ -208,13 +208,13 @@ async fn i3_hides_and_restores_a_disposable_window_to_its_original_state() {
         .restrict_snapshot_window(&discovered, RestrictionStrategy::Auto)
         .await
         .expect("move the test window into i3's scratchpad");
-    wait_for_i3_window(&backend, &discovered.id, true).await;
+    wait_for_scratchpad_window(&backend, &discovered.id, true).await;
 
     backend
         .restore_window(&receipt)
         .await
         .expect("restore the test window using its ownership receipt");
-    let restored = wait_for_i3_window(&backend, &discovered.id, false).await;
+    let restored = wait_for_scratchpad_window(&backend, &discovered.id, false).await;
     assert_eq!(
         restored.workspace.as_deref(),
         Some(original_workspace.as_str())
@@ -222,6 +222,68 @@ async fn i3_hides_and_restores_a_disposable_window_to_its_original_state() {
     assert_eq!(restored.floating, Some(original_floating));
 
     drop(test_window);
+}
+
+#[tokio::test]
+async fn sway_hides_and_restores_a_disposable_xwayland_window() {
+    if std::env::var_os("AW_LIMITER_SWAY_RUNTIME_TEST").is_none() {
+        eprintln!("skipping Sway runtime test; use scripts/test-sway-runtime.sh to enable it");
+        return;
+    }
+
+    let socket =
+        std::env::var_os("SWAYSOCK").expect("SWAYSOCK must identify the active Sway session");
+    let backend = I3SwayBackend::connect(socket.into(), BackendKind::Sway)
+        .await
+        .expect("connect to the active Sway IPC socket");
+    assert!(backend.capabilities().list_windows);
+    assert!(backend.capabilities().window_events);
+    assert!(backend.capabilities().hide);
+    assert!(backend.capabilities().restore);
+
+    let mut events = backend
+        .subscribe()
+        .await
+        .expect("subscribe to Sway window events");
+    let test_window = TestWindow::create().expect("create a disposable XWayland window");
+    let opened = wait_for_opened_test_window(&mut events, "Sway").await;
+    wait_for_focused_window(&backend, &opened.id, "Sway").await;
+    let discovered = backend
+        .list_windows()
+        .await
+        .expect("take a fresh Sway tree snapshot")
+        .into_iter()
+        .find(|window| window.id == opened.id)
+        .expect("the opened XWayland test window should exist in the current tree");
+    let original_workspace = discovered
+        .workspace
+        .clone()
+        .expect("Sway test window should belong to a workspace");
+    let original_floating = discovered
+        .floating
+        .expect("Sway test window should report its floating state");
+    assert!(!discovered.scratchpad);
+    assert!(!discovered.managed_hidden);
+
+    let receipt = backend
+        .restrict_snapshot_window(&discovered, RestrictionStrategy::Auto)
+        .await
+        .expect("move the test window into Sway's scratchpad");
+    wait_for_scratchpad_window(&backend, &discovered.id, true).await;
+
+    backend
+        .restore_window(&receipt)
+        .await
+        .expect("restore the test window using its ownership receipt");
+    let restored = wait_for_scratchpad_window(&backend, &discovered.id, false).await;
+    assert_eq!(
+        restored.workspace.as_deref(),
+        Some(original_workspace.as_str())
+    );
+    assert_eq!(restored.floating, Some(original_floating));
+
+    drop(test_window);
+    wait_for_closed_window(&mut events, &discovered.id, "Sway").await;
 }
 
 #[tokio::test]
@@ -333,13 +395,49 @@ async fn wait_for_opened_test_window(events: &mut WindowEventStream, backend: &s
     .unwrap_or_else(|_| panic!("{backend} did not report the mapped test window"))
 }
 
-async fn wait_for_i3_window(backend: &I3SwayBackend, id: &WindowId, hidden: bool) -> Window {
+async fn wait_for_closed_window(events: &mut WindowEventStream, id: &WindowId, backend: &str) {
+    timeout(Duration::from_secs(5), async {
+        loop {
+            match events.recv().await {
+                Some(WindowEvent::Closed(closed_id)) if &closed_id == id => break,
+                Some(_) => {}
+                None => panic!("{backend} event subscription closed before the window closed"),
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{backend} did not report the closed test window"));
+}
+
+async fn wait_for_focused_window(backend: &I3SwayBackend, id: &WindowId, name: &str) -> Window {
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(window) = backend
+                .focused_window()
+                .await
+                .expect("query the compositor's focused window")
+                && &window.id == id
+            {
+                return window;
+            }
+            sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{name} did not focus the newly mapped test window"))
+}
+
+async fn wait_for_scratchpad_window(
+    backend: &I3SwayBackend,
+    id: &WindowId,
+    hidden: bool,
+) -> Window {
     timeout(Duration::from_secs(5), async {
         loop {
             if let Some(window) = backend
                 .list_windows()
                 .await
-                .expect("list i3 windows while waiting for scratchpad state")
+                .expect("list compositor windows while waiting for scratchpad state")
                 .into_iter()
                 .find(|window| &window.id == id)
                 && window.managed_hidden == hidden
@@ -351,7 +449,7 @@ async fn wait_for_i3_window(backend: &I3SwayBackend, id: &WindowId, hidden: bool
         }
     })
     .await
-    .unwrap_or_else(|_| panic!("i3 did not reach managed_hidden={hidden}"))
+    .unwrap_or_else(|_| panic!("compositor did not reach managed_hidden={hidden}"))
 }
 
 fn is_test_window(window: &Window) -> bool {

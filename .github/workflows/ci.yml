@@ -154,10 +154,29 @@ jobs:
       - name: Exercise i3 restoration and daemon timer recovery
         run: sh scripts/test-i3-runtime.sh
 
+  sway-runtime:
+    name: Sway runtime (headless Wayland + XWayland)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install headless Sway and XWayland
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends sway xwayland
+
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal
+
+      - name: Exercise Sway IPC and scratchpad restoration
+        run: sh scripts/test-sway-runtime.sh
+
   release:
     name: Publish tagged Linux release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [rust, web, dependencies, x11-runtime, i3-runtime]
+    needs: [rust, web, dependencies, x11-runtime, i3-runtime, sway-runtime]
     runs-on: ubuntu-22.04
     timeout-minutes: 45
     permissions:

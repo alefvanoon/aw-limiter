@@ -207,7 +207,7 @@ An environment is marked runtime-tested only after being exercised in that deskt
 | Environment | Implementation status | Runtime status |
 |---|---|---|
 | i3 / X11 | Implemented | Runtime-verified: window listing, focus, events, graceful Focus close, and scratchpad hide/restore for tiled and floating windows. Automated tests cover pause releasing Focus enforcement and resume reapplying it; live pause/reopen verification remains pending. |
-| Sway / Wayland | Implemented using i3-compatible IPC | Runtime verification pending |
+| Sway / Wayland | Implemented using i3-compatible IPC | Headless Sway/XWayland IPC and scratchpad CI test configured; first CI run pending. Native Wayland metadata and real-session verification remain pending. |
 | Generic X11 (XFCE, Cinnamon, MATE, Openbox) | Implemented with EWMH discovery/events and ICCCM minimize/restore where supported | Discovery, events, and unsupported-minimize behavior probed on i3's X server; Openbox/Xvfb minimize/restore CI pending |
 | KDE Plasma 6 (Wayland/X11) | KWin script and session D-Bus bridge implemented; compiled and protocol-tested | Script-reload ownership recovery has Rust and script-level regression tests; Plasma runtime verification is pending. Install the KWin script described in [`docs/install.md`](docs/install.md) |
 | GNOME (Wayland/X11) | Source prototype and session D-Bus adapter; Rust protocol tests, JavaScript syntax check, and receipt-state unit tests | Runtime verification pending; no installable extension or supported Shell major is shipped |
@@ -254,13 +254,14 @@ sh scripts/test-web.sh
 sh scripts/test-install.sh
 sh scripts/test-x11-runtime.sh
 sh scripts/test-i3-runtime.sh
+sh scripts/test-sway-runtime.sh
 ```
 
-The headless X11 runtime test requires Xvfb, Openbox, and `x11-utils`; the i3 runtime test requires Xvfb and i3. CI installs these dependencies. Install `cargo-deny` using the steps in [`docs/dependencies.md`](docs/dependencies.md) before running the dependency policy check. The remaining desktop and website integration matrix requires the appropriate graphical session, ActivityWatch, and Brave. Consult [`ARCHITECTURE.md`](ARCHITECTURE.md) and [`docs/manual-test-matrix.md`](docs/manual-test-matrix.md) before changing backend behavior. CI checks the declared Rust 1.89 floor and stable; its passing checks are the release baseline.
+The headless X11 runtime test requires Xvfb, Openbox, and `x11-utils`; the i3 runtime test requires Xvfb and i3; the Sway runtime test requires Sway, XWayland, and a headless-capable wlroots build. CI installs these dependencies. The Sway test covers compositor IPC and an XWayland window, not native Wayland application metadata. Install `cargo-deny` using the steps in [`docs/dependencies.md`](docs/dependencies.md) before running the dependency policy check. The remaining desktop and website integration matrix requires the appropriate graphical session, ActivityWatch, and Brave. Consult [`ARCHITECTURE.md`](ARCHITECTURE.md) and [`docs/manual-test-matrix.md`](docs/manual-test-matrix.md) before changing backend behavior. CI checks the declared Rust 1.89 floor and stable; its passing checks are the release baseline.
 
 ## Releases
 
-Tagged `vX.Y.Z` releases are built only after the Rust, browser/bridge, dependency, headless i3, and Openbox/X11 CI jobs pass. The release workflow checks that the tag matches `Cargo.toml`, then publishes an `x86_64-unknown-linux-gnu` archive and SHA-256 checksum. Source builds remain available for other architectures. Review [`RELEASING.md`](RELEASING.md) and the [manual desktop matrix](docs/manual-test-matrix.md) before tagging; a green build does not replace runtime verification in each advertised desktop session.
+Tagged `vX.Y.Z` releases are built only after the Rust, browser/bridge, dependency, headless i3, Sway/XWayland, and Openbox/X11 CI jobs pass. The release workflow checks that the tag matches `Cargo.toml`, then publishes an `x86_64-unknown-linux-gnu` archive and SHA-256 checksum. Source builds remain available for other architectures. Review [`RELEASING.md`](RELEASING.md) and the [manual desktop matrix](docs/manual-test-matrix.md) before tagging; a green build does not replace runtime verification in each advertised desktop session.
 
 Rust dependency security and license checks run in CI. Release archives include a generated [third-party dependency inventory and license texts](docs/dependencies.md).
 
