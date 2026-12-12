@@ -12,6 +12,9 @@ scripts/install.sh
 ```
 
 The script honors `CARGO` and `CARGO_TARGET_DIR`, and installs binaries from the matching release build directory.
+`HOME` must be an absolute path because the binaries are installed under
+`~/.local/bin`. An absolute `XDG_CONFIG_HOME` selects the systemd unit
+directory; an unset or relative value falls back to `~/.config`.
 
 ## Install a prebuilt x86_64 release
 
