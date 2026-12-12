@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 import re
 import sys
 from pathlib import Path
@@ -17,18 +18,25 @@ def validate(version: str, contents: str) -> None:
         raise ValueError("CHANGELOG.md must contain exactly one '## [Unreleased]' section")
 
     version_heading = re.compile(
-        rf"^## \[{re.escape(version)}\] - \d{{4}}-\d{{2}}-\d{{2}}$"
+        rf"^## \[{re.escape(version)}\] - (?P<date>\d{{4}}-\d{{2}}-\d{{2}})$"
     )
-    version_positions = [
-        index for index, line in enumerate(lines) if version_heading.fullmatch(line)
+    version_entries = [
+        (index, match)
+        for index, line in enumerate(lines)
+        if (match := version_heading.fullmatch(line)) is not None
     ]
-    if len(version_positions) != 1:
+    if len(version_entries) != 1:
         raise ValueError(
             f"CHANGELOG.md must contain exactly one dated '## [{version}] - YYYY-MM-DD' section"
         )
 
+    try:
+        date.fromisoformat(version_entries[0][1].group("date"))
+    except ValueError:
+        raise ValueError(f"release date for {version} must be a valid calendar date") from None
+
     unreleased = unreleased_positions[0]
-    release = version_positions[0]
+    release = version_entries[0][0]
     if release < unreleased:
         raise ValueError("the dated release section must follow '## [Unreleased]'")
 

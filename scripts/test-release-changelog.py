@@ -37,6 +37,15 @@ class ReleaseChangelogTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "exactly one dated"):
             CHECKER.validate("1.2.3", "## [Unreleased]\n")
 
+    def test_rejects_an_impossible_release_date(self) -> None:
+        for release_date in ("2026-02-29", "2026-04-31", "2026-13-01"):
+            with self.subTest(release_date=release_date):
+                with self.assertRaisesRegex(ValueError, "valid calendar date"):
+                    CHECKER.validate(
+                        "1.2.3",
+                        f"## [Unreleased]\n\n## [1.2.3] - {release_date}\n",
+                    )
+
     def test_rejects_pending_unreleased_bullets(self) -> None:
         with self.assertRaisesRegex(ValueError, "pending entries"):
             CHECKER.validate(
