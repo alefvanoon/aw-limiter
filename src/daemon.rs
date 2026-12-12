@@ -1465,6 +1465,18 @@ mod tests {
             .unwrap();
         assert!(!daemon.publish_status().focus_enabled);
         assert_eq!(backend.close_requests().len(), 1);
+
+        // A new matching window remains usable while the session is paused.
+        let mut opened_while_paused = window("editor-paused");
+        opened_while_paused.app_id = Some("editor".into());
+        backend.replace_windows(vec![opened_while_paused.clone()]);
+        daemon
+            .handle_desktop(DesktopEvent::Window(WindowEvent::Opened(
+                opened_while_paused,
+            )))
+            .await;
+        assert_eq!(backend.close_requests().len(), 1);
+
         daemon
             .timer_request(Some(TimerCommand::ResumeFocusMode))
             .await
