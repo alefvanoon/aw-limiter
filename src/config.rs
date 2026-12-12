@@ -52,6 +52,15 @@ pub(crate) fn validate_activitywatch_url(url: &reqwest::Url) -> Result<()> {
             "ActivityWatch base URL must be an absolute HTTP or HTTPS URL".into(),
         ));
     }
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(Error::Config(
+            "ActivityWatch base URL must not include credentials, a query, or a fragment".into(),
+        ));
+    }
     let loopback = host.eq_ignore_ascii_case("localhost")
         || host
             .trim_start_matches('[')
@@ -65,6 +74,41 @@ pub(crate) fn validate_activitywatch_url(url: &reqwest::Url) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(base_url: &str) -> ActivityWatchConfig {
+        ActivityWatchConfig {
+            base_url: base_url.into(),
+            ..ActivityWatchConfig::default()
+        }
+    }
+
+    #[test]
+    fn activitywatch_url_rejects_embedded_credentials_and_query_data() {
+        for url in [
+            "https://user:secret@activitywatch.example/",
+            "https://activitywatch.example/?token=secret",
+            "https://activitywatch.example/?",
+            "https://activitywatch.example/#secret",
+            "https://activitywatch.example/#",
+        ] {
+            assert!(config(url).validate().is_err(), "accepted {url}");
+        }
+    }
+
+    #[test]
+    fn activitywatch_url_allows_plain_loopback_and_path_prefixes() {
+        assert!(config("http://localhost:5600/").validate().is_ok());
+        assert!(
+            config("https://activitywatch.example/aw/")
+                .validate()
+                .is_ok()
+        );
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]

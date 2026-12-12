@@ -90,6 +90,9 @@ export function normalizePolicy(policy, profiles) {
   if (!['http:', 'https:'].includes(parsedUrl.protocol) || !parsedUrl.hostname) {
     throw new Error('ActivityWatch URL must be a valid HTTP or HTTPS address.');
   }
+  if (parsedUrl.username || parsedUrl.password || /[?#]/u.test(awUrl)) {
+    throw new Error('ActivityWatch URL must not include credentials, a query, or a fragment.');
+  }
   if (parsedUrl.protocol === 'http:' && !isLoopbackHost(parsedUrl.hostname)) {
     throw new Error('ActivityWatch must use HTTPS unless the server is on localhost or a loopback address.');
   }

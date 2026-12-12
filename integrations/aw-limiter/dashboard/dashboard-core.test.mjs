@@ -208,6 +208,23 @@ test('policy rejects invalid ActivityWatch URLs', () => {
   }, profiles));
 });
 
+test('policy rejects ActivityWatch URLs with credentials, queries, or fragments', () => {
+  for (const base_url of [
+    'https://user:secret@activitywatch.example/',
+    'https://activitywatch.example/?token=secret',
+    'https://activitywatch.example/#secret',
+    'https://activitywatch.example/?',
+    'https://activitywatch.example/#',
+  ]) {
+    assert.throws(() => normalizePolicy({
+      version: 1,
+      focus_apps: [],
+      daily_limits: {},
+      settings: { activitywatch: { base_url } },
+    }, profiles), /credentials, a query, or a fragment/u, base_url);
+  }
+});
+
 test('policy accepts cleartext ActivityWatch only on loopback, matching daemon validation', () => {
   const normalizeAwUrl = (base_url) => normalizePolicy({
     version: 1,
