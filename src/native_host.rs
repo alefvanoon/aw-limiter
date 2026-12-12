@@ -65,7 +65,7 @@ pub async fn run_from_args() -> Result<()> {
         ));
     }
 
-    let path = socket_path();
+    let path = socket_path()?;
     let mut socket = UnixStream::connect(&path)
         .await
         .map_err(|_error| Error::DaemonUnavailable(path))?;

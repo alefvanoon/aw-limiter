@@ -3,7 +3,7 @@ use std::{
     os::{
         fd::AsRawFd,
         unix::{
-            fs::{FileTypeExt, OpenOptionsExt, PermissionsExt},
+            fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
             net::UnixStream as StdUnixStream,
         },
     },
@@ -46,18 +46,42 @@ pub struct ServerRequest {
     pub responder: oneshot::Sender<Reply>,
 }
 
-pub fn socket_path() -> PathBuf {
-    let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
+pub fn socket_path() -> Result<PathBuf> {
+    let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+    let state_home = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from);
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    resolve_socket_path(
+        runtime_dir.as_deref(),
+        state_home.as_deref(),
+        home.as_deref(),
+    )
+}
+
+fn resolve_socket_path(
+    runtime_dir: Option<&Path>,
+    state_home: Option<&Path>,
+    home: Option<&Path>,
+) -> Result<PathBuf> {
+    if let Some(runtime_dir) = runtime_dir.filter(|path| path.is_absolute()) {
+        return Ok(runtime_dir.join("aw-limiter/control.sock"));
+    }
+    let state_home = state_home
         .filter(|path| path.is_absolute())
-        .unwrap_or_else(|| {
-            std::env::temp_dir().join(format!("aw-limiter-{}", unsafe { libc::getuid() }))
-        });
-    runtime_dir.join("aw-limiter").join("control.sock")
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            home.filter(|path| path.is_absolute())
+                .map(|path| path.join(".local/state"))
+        })
+        .ok_or_else(|| {
+            Error::Config(
+                "cannot determine daemon socket path: set XDG_RUNTIME_DIR, XDG_STATE_HOME, or an absolute HOME".into(),
+            )
+        })?;
+    Ok(state_home.join("aw-limiter/runtime/control.sock"))
 }
 
 pub fn bind_control_socket() -> Result<BoundSocket> {
-    bind_control_socket_at(&socket_path())
+    bind_control_socket_at(&socket_path()?)
 }
 
 pub fn bind_control_socket_at(path: &Path) -> Result<BoundSocket> {
@@ -65,6 +89,19 @@ pub fn bind_control_socket_at(path: &Path) -> Result<BoundSocket> {
         .parent()
         .ok_or_else(|| Error::Protocol("socket path has no parent directory".into()))?;
     fs::create_dir_all(parent)?;
+    let metadata = fs::symlink_metadata(parent)?;
+    if !metadata.file_type().is_dir() {
+        return Err(Error::BackendUnavailable(format!(
+            "runtime socket parent {} is not a real directory",
+            parent.display()
+        )));
+    }
+    if metadata.uid() != unsafe { libc::getuid() } {
+        return Err(Error::BackendUnavailable(format!(
+            "runtime socket parent {} is not owned by the current user",
+            parent.display()
+        )));
+    }
     fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
 
     let lock_path = path.with_extension("lock");
@@ -117,6 +154,61 @@ pub fn bind_control_socket_at(path: &Path) -> Result<BoundSocket> {
         path: path.to_path_buf(),
         _lock_file: lock_file,
     })
+}
+
+#[cfg(test)]
+mod socket_path_tests {
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+
+    #[test]
+    fn socket_path_prefers_an_absolute_runtime_directory() {
+        let path = resolve_socket_path(
+            Some(Path::new("/run/user/1000")),
+            Some(Path::new("/home/user/.local/state")),
+            Some(Path::new("/home/user")),
+        )
+        .unwrap();
+        assert_eq!(path, Path::new("/run/user/1000/aw-limiter/control.sock"));
+    }
+
+    #[test]
+    fn socket_path_uses_private_state_fallback_without_runtime_directory() {
+        let path = resolve_socket_path(
+            Some(Path::new("relative-runtime")),
+            None,
+            Some(Path::new("/home/user")),
+        )
+        .unwrap();
+        assert_eq!(
+            path,
+            Path::new("/home/user/.local/state/aw-limiter/runtime/control.sock")
+        );
+    }
+
+    #[test]
+    fn socket_path_requires_an_absolute_runtime_or_state_home() {
+        let error = resolve_socket_path(
+            None,
+            Some(Path::new("relative-state")),
+            Some(Path::new("relative-home")),
+        )
+        .expect_err("relative XDG paths and HOME must not produce a socket path");
+        assert!(matches!(error, Error::Config(_)));
+    }
+
+    #[test]
+    fn socket_binding_rejects_a_symlink_parent() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("target");
+        let link = directory.path().join("linked");
+        fs::create_dir(&target).unwrap();
+        symlink(&target, &link).unwrap();
+        let error = bind_control_socket_at(&link.join("control.sock"))
+            .expect_err("socket parent symlinks must not be trusted");
+        assert!(matches!(error, Error::BackendUnavailable(_)));
+    }
 }
 
 pub async fn serve_connection(

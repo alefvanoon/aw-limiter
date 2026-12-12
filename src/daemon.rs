@@ -156,7 +156,7 @@ pub async fn run_with_backend(requested_backend: BackendKind) -> Result<()> {
     daemon.windows = windows;
     daemon.timer = Timer::load(&daemon.timer_path)?;
     daemon.settle_timer().await;
-    if daemon.timer.focusing()
+    if daemon.timer.enforcing_focus()
         && let Err(error) = daemon.sync_focus().await
     {
         warn!(%error, "could not fully reapply the running Focus timer");
@@ -202,7 +202,7 @@ pub async fn run_with_backend(requested_backend: BackendKind) -> Result<()> {
     let client_limit = Arc::new(Semaphore::new(MAX_CLIENT_TASKS));
     let (desktop_event_tx, _) = broadcast::channel(EVENT_QUEUE_CAPACITY);
 
-    info!(backend = daemon.controller.backend().name(), socket = %crate::ipc::server::socket_path().display(), dashboard = %dashboard_url, "daemon started");
+    info!(backend = daemon.controller.backend().name(), socket = %crate::ipc::server::socket_path()?.display(), dashboard = %dashboard_url, "daemon started");
     loop {
         let timer_wait = daemon.timer_wait();
         tokio::select! {
@@ -413,7 +413,7 @@ impl Daemon {
                 self.controller.backend().capabilities(),
             )?;
         }
-        let focus_enabled = self.manual_focus || self.timer.focusing();
+        let focus_enabled = self.manual_focus || self.timer.enforcing_focus();
         if focus_enabled && !next.focus_apps.is_empty() {
             self.controller.check_focus_capabilities()?;
         }
@@ -490,7 +490,7 @@ impl Daemon {
                 // Forward the event afterward so a blur clears a pending
                 // graceful-close request and a later refocus can retry it.
                 if let Err(error) = self.controller.handle_event(event).await {
-                    if self.manual_focus || self.timer.focusing() {
+                    if self.manual_focus || self.timer.enforcing_focus() {
                         self.focus_error = Some(error.to_string());
                     }
                     warn!(%error, "could not update enforcement event state");
@@ -537,14 +537,14 @@ impl Daemon {
             self.remove_obsolete_reasons().await;
         }
         self.update_matcher()?;
-        let reconciliation = if self.manual_focus || self.timer.focusing() {
+        let reconciliation = if self.manual_focus || self.timer.enforcing_focus() {
             if self.policy.focus_apps.is_empty() && self.policy.focus_sites.is_empty() {
                 self.manual_focus = false;
             }
             let focus = self
                 .controller
                 .set_focus_targets_with_windows(
-                    self.manual_focus || self.timer.focusing(),
+                    self.manual_focus || self.timer.enforcing_focus(),
                     &self.policy.focus_apps,
                     &windows,
                 )
@@ -586,7 +586,7 @@ impl Daemon {
         let result = self
             .controller
             .set_focus_targets(
-                self.manual_focus || self.timer.focusing(),
+                self.manual_focus || self.timer.enforcing_focus(),
                 &self.policy.focus_apps,
             )
             .await;
@@ -617,17 +617,17 @@ impl Daemon {
 
     async fn settle_timer(&mut self) {
         let now = Timestamp::now().as_millisecond();
-        let was_focusing = self.timer.focusing();
+        let was_focusing = self.timer.enforcing_focus();
         let completed = self.timer.expire(now);
         let focus_mode_completed = self.timer.expire_focus_mode(now).is_some();
         if completed.is_some() || focus_mode_completed {
             self.persist_expiry();
-            if was_focusing != self.timer.focusing()
+            if was_focusing != self.timer.enforcing_focus()
                 && let Err(error) = self.sync_focus().await
             {
                 warn!(%error, "could not fully release completed Focus countdown");
             }
-            if was_focusing != self.timer.focusing() {
+            if was_focusing != self.timer.enforcing_focus() {
                 self.publish_site_rules();
             }
             self.publish_status();
@@ -646,7 +646,7 @@ impl Daemon {
         if let Some(command) = command {
             let mut next = self.timer.clone();
             next.apply(command, now)?;
-            let focus_changed = self.timer.focusing() != next.focusing();
+            let focus_changed = self.timer.enforcing_focus() != next.enforcing_focus();
             if !self.timer.focus_mode_running() && next.focus_mode_running() {
                 if self.policy.focus_apps.is_empty() && self.policy.focus_sites.is_empty() {
                     return Err(Error::Config(
@@ -657,7 +657,7 @@ impl Daemon {
                     self.controller.check_focus_capabilities()?;
                 }
             }
-            if focus_changed && next.focusing() && !self.policy.focus_apps.is_empty() {
+            if focus_changed && next.enforcing_focus() && !self.policy.focus_apps.is_empty() {
                 self.controller.check_focus_capabilities()?;
             }
             // A close request cannot be reversed. Commit the timer before applying it.
@@ -696,7 +696,7 @@ impl Daemon {
     fn publish_site_rules(&self) {
         self.published_site_rules.update(effective_rules(
             &self.policy,
-            self.manual_focus || self.timer.focusing(),
+            self.manual_focus || self.timer.enforcing_focus(),
             &self.site_budget_blocked,
         ));
     }
@@ -1424,19 +1424,20 @@ mod tests {
             .timer_request(Some(TimerCommand::PauseFocusMode))
             .await
             .unwrap();
-        assert!(daemon.publish_status().focus_enabled);
+        assert!(!daemon.publish_status().focus_enabled);
         assert_eq!(backend.close_requests().len(), 1);
         daemon
             .timer_request(Some(TimerCommand::ResumeFocusMode))
             .await
             .unwrap();
         assert!(daemon.publish_status().focus_enabled);
+        assert_eq!(backend.close_requests().len(), 2);
         daemon
             .timer_request(Some(TimerCommand::EndFocusMode))
             .await
             .unwrap();
         assert!(!daemon.publish_status().focus_enabled);
-        assert_eq!(backend.close_requests().len(), 1);
+        assert_eq!(backend.close_requests().len(), 2);
 
         daemon
             .timer_request(Some(TimerCommand::StartFocusMode))

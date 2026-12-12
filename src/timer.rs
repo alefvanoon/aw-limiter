@@ -322,9 +322,12 @@ impl Timer {
         }
     }
 
-    pub(crate) fn focusing(&self) -> bool {
-        (self.mode == TimerMode::Focus && interval_is_active(self.interval))
-            || interval_is_active(self.focus_mode.interval)
+    /// Returns whether a timed focus session should currently enforce its
+    /// application restrictions. A paused session remains active for timer
+    /// lifecycle purposes, but does not keep restrictions enabled.
+    pub(crate) fn enforcing_focus(&self) -> bool {
+        (self.mode == TimerMode::Focus && matches!(self.interval, Interval::Running { .. }))
+            || matches!(self.focus_mode.interval, Interval::Running { .. })
     }
 
     fn remaining(&self, now: i64) -> i64 {
@@ -396,14 +399,8 @@ impl Timer {
     }
 
     fn validate_command(&self, command: &TimerCommand) -> Result<()> {
-        let active = matches!(
-            self.interval,
-            Interval::Running { .. } | Interval::Paused { .. }
-        );
-        let focus_mode_active = matches!(
-            self.focus_mode.interval,
-            Interval::Running { .. } | Interval::Paused { .. }
-        );
+        let active = interval_is_active(self.interval);
+        let focus_mode_active = interval_is_active(self.focus_mode.interval);
         match command {
             TimerCommand::Start {
                 mode: TimerMode::Focus,
@@ -880,7 +877,7 @@ mod tests {
         timer.save(&path).unwrap();
 
         let mut timer = Timer::load(&path).unwrap();
-        assert!(timer.focusing());
+        assert!(timer.enforcing_focus());
         let focus_mode = timer.view(start).focus_mode;
         assert_eq!(focus_mode.phase, TimerPhase::Running);
         assert_eq!(focus_mode.remaining_ms, 60 * MINUTE_MS);
@@ -888,7 +885,7 @@ mod tests {
         let deadline = timer.focus_mode_deadline_ms().unwrap();
         assert!(timer.expire_focus_mode(deadline - 1).is_none());
         assert_eq!(timer.expire_focus_mode(deadline), Some(()));
-        assert!(!timer.focusing());
+        assert!(!timer.enforcing_focus());
         assert_eq!(timer.view(deadline).focus_mode.phase, TimerPhase::Completed);
         assert!(timer.deadline_ms().is_none());
     }
@@ -952,7 +949,7 @@ mod tests {
         assert_eq!(view.phase, TimerPhase::Completed);
         assert_eq!(view.elapsed_ms, 62_000);
         assert_eq!(timer.view(start + 150_000).today.focus_seconds, 62);
-        assert!(!timer.focusing());
+        assert!(!timer.enforcing_focus());
     }
 
     #[test]
@@ -986,7 +983,7 @@ mod tests {
         assert_eq!(view.focus_mode.phase, TimerPhase::Running);
         assert_eq!(view.focus_mode.elapsed_ms, 42_000);
         assert_eq!(view.today.focus_seconds, 42);
-        assert!(timer.focusing());
+        assert!(timer.enforcing_focus());
     }
 
     #[test]
@@ -1009,7 +1006,7 @@ mod tests {
         assert_eq!(view.phase, TimerPhase::Paused);
         assert_eq!(view.elapsed_ms, 30_000);
         assert_eq!(timer.view(repeated_start).today.focus_seconds, 30);
-        assert!(timer.focusing());
+        assert!(!timer.enforcing_focus());
     }
 
     #[test]
@@ -1102,7 +1099,7 @@ mod tests {
     }
 
     #[test]
-    fn paused_focus_sessions_remain_active_until_ended() {
+    fn paused_focus_sessions_remain_resumable_without_enforcement() {
         let start = Timestamp::now().as_millisecond();
         let mut pomodoro = Timer::default();
         pomodoro
@@ -1113,23 +1110,38 @@ mod tests {
                 start,
             )
             .unwrap();
+        assert!(pomodoro.enforcing_focus());
         pomodoro.apply(TimerCommand::Pause, start + 5_000).unwrap();
-        assert!(pomodoro.focusing());
+        assert_eq!(pomodoro.view(start + 5_000).phase, TimerPhase::Paused);
+        assert!(!pomodoro.enforcing_focus());
+        pomodoro
+            .apply(TimerCommand::Resume, start + 10_000)
+            .unwrap();
+        assert!(pomodoro.enforcing_focus());
         pomodoro.apply(TimerCommand::End, start + 10_000).unwrap();
-        assert!(!pomodoro.focusing());
+        assert!(!pomodoro.enforcing_focus());
 
         let mut focus_mode = Timer::default();
         focus_mode
             .apply(TimerCommand::StartFocusMode, start)
             .unwrap();
+        assert!(focus_mode.enforcing_focus());
         focus_mode
             .apply(TimerCommand::PauseFocusMode, start + 5_000)
             .unwrap();
-        assert!(focus_mode.focusing());
+        assert_eq!(
+            focus_mode.view(start + 5_000).focus_mode.phase,
+            TimerPhase::Paused
+        );
+        assert!(!focus_mode.enforcing_focus());
         focus_mode
-            .apply(TimerCommand::EndFocusMode, start + 10_000)
+            .apply(TimerCommand::ResumeFocusMode, start + 10_000)
             .unwrap();
-        assert!(!focus_mode.focusing());
+        assert!(focus_mode.enforcing_focus());
+        focus_mode
+            .apply(TimerCommand::EndFocusMode, start + 15_000)
+            .unwrap();
+        assert!(!focus_mode.enforcing_focus());
     }
 
     #[test]
@@ -1145,7 +1157,7 @@ mod tests {
             )
             .unwrap();
         timer.apply(TimerCommand::StartFocusMode, start).unwrap();
-        assert!(timer.focusing());
+        assert!(timer.enforcing_focus());
         assert_eq!(timer.view(start + 5_000).phase, TimerPhase::Running);
         assert_eq!(
             timer.view(start + 5_000).focus_mode.phase,

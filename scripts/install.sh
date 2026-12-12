@@ -94,7 +94,7 @@ Installed aw-limiter binaries and user service unit.
 The service has not been enabled. Start the daemon from your desktop session,
 or import the session environment and then enable the user service:
 
-  systemctl --user import-environment DISPLAY WAYLAND_DISPLAY XDG_SESSION_TYPE XDG_CURRENT_DESKTOP DESKTOP_SESSION I3SOCK SWAYSOCK HYPRLAND_INSTANCE_SIGNATURE
+  systemctl --user import-environment DISPLAY WAYLAND_DISPLAY XDG_SESSION_TYPE XDG_CURRENT_DESKTOP DESKTOP_SESSION XDG_STATE_HOME I3SOCK SWAYSOCK HYPRLAND_INSTANCE_SIGNATURE
   systemctl --user daemon-reload
   systemctl --user enable --now aw-limiter.service
 

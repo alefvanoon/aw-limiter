@@ -616,7 +616,7 @@ fn can_fallback_to_direct_backend(error: &Error) -> bool {
 }
 
 async fn connect_daemon_event_stream() -> Result<tokio::io::BufReader<UnixStream>> {
-    let path = socket_path();
+    let path = socket_path()?;
     connect_daemon_event_stream_at(&path).await
 }
 

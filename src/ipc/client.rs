@@ -21,7 +21,8 @@ static NEXT_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
 const IPC_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub async fn send(command: Command) -> Result<crate::ipc::protocol::Reply> {
-    send_to(&socket_path(), command).await
+    let path = socket_path()?;
+    send_to(&path, command).await
 }
 
 pub async fn send_to(path: &Path, command: Command) -> Result<crate::ipc::protocol::Reply> {

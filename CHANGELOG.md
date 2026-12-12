@@ -43,6 +43,8 @@ All notable changes to aw-limiter are documented here. This project follows [Kee
 - After a desktop reconnect, the daemon recovers only positively identified owned restrictions and refreshes the window snapshot before reapplying active policy.
 - Chromium Native Messaging frames use the browser protocol's native-endian length prefix.
 - ActivityWatch rejects remote cleartext HTTP and no longer follows redirects with bearer credentials.
+- Paused Pomodoro and Focus Mode sessions now release their focus restrictions; resuming reapplies them.
+- When `XDG_RUNTIME_DIR` is unavailable, the daemon stores its control socket under the XDG state directory and rejects symlink or foreign-owned socket parents.
 - Persisted timer totals reject malformed dates and negative durations; timer state no longer falls back to a relative path.
 - Countdown completion coverage no longer depends on the local time of day or test host time zone.
 - GNOME minimize receipts now use a bounded process-local expando on Shell's singleton `global`, allowing synchronous recovery across extension reloads without depending on Shell's asynchronous state-file writer. A new Shell process starts with no stale window IDs. GNOME remains a source prototype and is not runtime-verified.

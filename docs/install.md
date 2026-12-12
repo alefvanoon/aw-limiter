@@ -50,7 +50,7 @@ IPC environment. To use the unit, import the environment from a terminal in
 the graphical session, then enable it:
 
 ```sh
-systemctl --user import-environment DISPLAY WAYLAND_DISPLAY XDG_SESSION_TYPE XDG_CURRENT_DESKTOP DESKTOP_SESSION I3SOCK SWAYSOCK HYPRLAND_INSTANCE_SIGNATURE
+systemctl --user import-environment DISPLAY WAYLAND_DISPLAY XDG_SESSION_TYPE XDG_CURRENT_DESKTOP DESKTOP_SESSION XDG_STATE_HOME I3SOCK SWAYSOCK HYPRLAND_INSTANCE_SIGNATURE
 systemctl --user daemon-reload
 systemctl --user enable --now aw-limiter.service
 ```
