@@ -18,6 +18,7 @@ test('declares the permissions and content script needed for open-tab enforcemen
 async function loadWorker({
   connectError = false,
   updateError = false,
+  failNextCleanup = false,
   rejectAddRules = false,
   initialRules = [],
   openTabs = [],
@@ -46,6 +47,10 @@ async function loadWorker({
     declarativeNetRequest: {
       getSessionRules: async () => structuredClone(sessionRules),
       updateSessionRules: async (update) => {
+        if (failNextCleanup && !update.addRules.length) {
+          failNextCleanup = false;
+          throw new Error('temporary cleanup failure');
+        }
         if (updateError || (rejectAddRules && update.addRules.length > 0)) throw new Error('test rule error');
         calls.updates.push(update);
         const removed = new Set(update.removeRuleIds);
@@ -111,6 +116,30 @@ async function waitFor(predicate) {
   }
   assert.fail('timed out waiting for browser bridge operation');
 }
+
+test('cleanup retries after disconnect without clearing a newer snapshot', async () => {
+  for (const reconnect of [false, true]) {
+    const {calls, sessionRules} = await loadWorker({failNextCleanup: true, initialRules: [{id: 10000}]});
+    calls.listeners.disconnect();
+    await waitFor(() => calls.alarms.some(([op, name]) => op === 'create' && name === 'aw-limiter-cleanup'));
+    if (reconnect) {
+      calls.listeners.alarm({name: 'aw-limiter-reconnect'});
+      calls.listeners.message({version: 1, revision: 5, rules: [{host: 'example.org'}]});
+      await waitFor(() => calls.messages.at(-1)?.revision === 5);
+    }
+    calls.listeners.alarm({name: 'aw-limiter-cleanup'});
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(sessionRules().length, reconnect ? 2 : 0);
+  }
+});
+
+test('absolute DNS names match both open tabs and new navigations', async () => {
+  const {calls} = await loadWorker({openTabs: [{id: 1, url: 'https://docs.Example.org./'}]});
+  calls.listeners.message({version: 1, revision: 1, rules: [{host: 'example.org'}]});
+  await waitFor(() => calls.messages.at(-1)?.revision === 1);
+  assert.equal(calls.tabMessages[0].message.blocked, true);
+  assert.equal(calls.updates[0].addRules[1].condition.urlFilter, '||example.org.^');
+});
 
 test('acknowledges rules after Brave applies them', async () => {
   const {calls} = await loadWorker();
@@ -256,7 +285,7 @@ test('block and unblock changes only aw-limiter session rules', async () => {
   assert.equal(calls.updates.length, 2);
   assert.deepEqual(
     JSON.parse(JSON.stringify(calls.updates.map((update) => update.removeRuleIds))),
-    [[10000], [10000]],
+    [[10000], [10000, 12500]],
   );
   assert.deepEqual(JSON.parse(JSON.stringify(calls.updates[1].addRules)), []);
   assert.equal(calls.messages.at(-1).revision, 2);
