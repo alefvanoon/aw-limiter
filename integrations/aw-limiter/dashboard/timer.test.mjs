@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { clockText, focusStartConflict, timerRemaining, usageRows } from './dashboard.mjs';
+import { clockText, focusStartConflict, restoredTimerView, timerRemaining, usageRows } from './dashboard.mjs';
 
 test('running timer follows its daemon deadline and clamps at zero', () => {
   const timer = { phase: 'running', deadline_ms: 10_000, remaining_ms: 9_000, duration_ms: 10_000 };
@@ -11,6 +11,25 @@ test('running timer follows its daemon deadline and clamps at zero', () => {
 test('paused timer holds its persisted remaining time', () => {
   const timer = { phase: 'paused', deadline_ms: null, remaining_ms: 25_250, duration_ms: 60_000 };
   assert.equal(timerRemaining(timer, 90_000), 25_250);
+});
+
+test('timer view restores the active or previously selected session', () => {
+  assert.equal(restoredTimerView({
+    phase: 'idle',
+    focus_mode: {phase: 'running'},
+  }, 'pomodoro'), 'focus_mode');
+  assert.equal(restoredTimerView({
+    phase: 'paused',
+    focus_mode: {phase: 'idle'},
+  }, 'focus_mode'), 'pomodoro');
+  assert.equal(restoredTimerView({
+    phase: 'completed',
+    focus_mode: {phase: 'completed'},
+  }, 'focus_mode'), 'focus_mode');
+  assert.equal(restoredTimerView({
+    phase: 'completed',
+    focus_mode: {phase: 'completed'},
+  }, 'invalid'), 'pomodoro');
 });
 
 test('focus timer views prevent starting overlapping focus sessions', () => {

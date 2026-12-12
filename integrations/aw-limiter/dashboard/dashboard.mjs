@@ -5,6 +5,7 @@ const $ = (id) => document.getElementById(id);
 const modes = { focus: 'Focus', short_break: 'Short break', long_break: 'Long break' };
 const routes = ['focus', 'distractions', 'activity', 'settings'];
 const svgNS = 'http://www.w3.org/2000/svg';
+const TIMER_VIEW_STORAGE_KEY = 'aw-limiter.timer-view';
 
 export function timerRemaining(timer, now = Date.now()) {
   const remaining = timer.phase === 'running' ? timer.deadline_ms - now : timer.remaining_ms;
@@ -17,6 +18,24 @@ export function clockText(milliseconds) {
 }
 
 const sessionIsActive = (clock) => clock?.phase === 'running' || clock?.phase === 'paused';
+
+export function restoredTimerView(timer, preferred = 'pomodoro') {
+  if (sessionIsActive(timer?.focus_mode)) return 'focus_mode';
+  if (sessionIsActive(timer)) return 'pomodoro';
+  return preferred === 'focus_mode' ? 'focus_mode' : 'pomodoro';
+}
+
+function readTimerViewPreference() {
+  try {
+    return localStorage.getItem(TIMER_VIEW_STORAGE_KEY) === 'focus_mode' ? 'focus_mode' : 'pomodoro';
+  } catch {
+    return 'pomodoro';
+  }
+}
+
+function saveTimerViewPreference(view) {
+  try { localStorage.setItem(TIMER_VIEW_STORAGE_KEY, view); } catch { /* Storage can be disabled by the browser. */ }
+}
 
 export function focusStartConflict(timer, timerView) {
   if (!timer) return '';
@@ -100,7 +119,7 @@ function message(id, value) {
 function startDashboard() {
   let route;
   let timer = null;
-  let timerView = 'pomodoro';
+  let timerView = readTimerViewPreference();
   let timerViewResolved = false;
   let timerUpdatedAt = Date.now();
   let status = null;
@@ -326,7 +345,8 @@ function startDashboard() {
     timer = results[2].status === 'fulfilled' ? results[2].value : null;
     timerUpdatedAt = Date.now();
     if (!timerViewResolved && timer) {
-      if (['running', 'paused'].includes(timer.focus_mode?.phase)) timerView = 'focus_mode';
+      timerView = restoredTimerView(timer, timerView);
+      saveTimerViewPreference(timerView);
       timerViewResolved = true;
     }
     const failed = results.find(result => result.status === 'rejected');
@@ -372,6 +392,7 @@ function startDashboard() {
   for (const button of document.querySelectorAll('[data-timer-view]')) {
     button.addEventListener('click', () => {
       timerView = button.dataset.timerView;
+      saveTimerViewPreference(timerView);
       renderFocus();
     });
   }
