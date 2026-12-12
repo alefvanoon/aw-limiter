@@ -40,6 +40,26 @@ if [ -e "$CARGO_LOG" ]; then
     exit 1
 fi
 
+if HOME=relative-home "$repo_root/scripts/install.sh" >"$test_root/relative-home-install.out" 2>&1; then
+    printf 'installer accepted a relative HOME path\n' >&2
+    exit 1
+fi
+grep -q 'HOME must be an absolute path' "$test_root/relative-home-install.out"
+if [ -e "$CARGO_LOG" ]; then
+    printf 'installer attempted a build with a relative HOME path\n' >&2
+    exit 1
+fi
+
+if HOME=relative-home "$repo_root/scripts/uninstall.sh" >"$test_root/relative-home-uninstall.out" 2>&1; then
+    printf 'uninstaller accepted a relative HOME path\n' >&2
+    exit 1
+fi
+grep -q 'HOME must be an absolute path' "$test_root/relative-home-uninstall.out"
+if [ -e "$SYSTEMCTL_LOG" ]; then
+    printf 'uninstaller touched systemd with a relative HOME path\n' >&2
+    exit 1
+fi
+
 "$repo_root/scripts/install.sh" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 
 bin_dir="$HOME/.local/bin"

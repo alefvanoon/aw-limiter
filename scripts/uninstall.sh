@@ -7,7 +7,13 @@ if [ "$#" -ne 0 ]; then
 fi
 
 : "${HOME:?HOME must be set to uninstall aw-limiter}"
-home_dir=$HOME
+case "$HOME" in
+    /*) home_dir=$HOME ;;
+    *)
+        printf 'HOME must be an absolute path to uninstall aw-limiter.\n' >&2
+        exit 1
+        ;;
+esac
 config_home=${XDG_CONFIG_HOME:-"$home_dir/.config"}
 case "$config_home" in
     /*) ;;
