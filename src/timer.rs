@@ -259,9 +259,15 @@ impl Timer {
         let stopwatch_elapsed_valid =
             (0..=100 * 365 * 24 * 60 * MINUTE_MS).contains(&timer.focus_mode.timer_elapsed_ms);
         let focus_valid = match (timer.focus_mode.mode, timer.focus_mode.interval) {
-            (FocusModeKind::Countdown, Interval::Idle) => true,
+            (FocusModeKind::Countdown, Interval::Idle) => {
+                (timer.focus_mode.session_ms == 0 || countdown_valid)
+                    && timer.focus_mode.timer_elapsed_ms == 0
+            }
             (FocusModeKind::Countdown, Interval::Paused { remaining_ms }) => {
-                countdown_valid && (1..=timer.focus_mode.session_ms).contains(&remaining_ms)
+                countdown_valid
+                    && (1..=timer.focus_mode.session_ms).contains(&remaining_ms)
+                    && timer.focus_mode.timer_elapsed_ms.checked_add(remaining_ms)
+                        == Some(timer.focus_mode.session_ms)
             }
             (
                 FocusModeKind::Countdown,
@@ -273,20 +279,43 @@ impl Timer {
                 countdown_valid
                     && Timestamp::from_millisecond(started_ms).is_ok()
                     && Timestamp::from_millisecond(deadline_ms).is_ok()
-                    && deadline_ms
-                        .checked_sub(started_ms)
-                        .is_some_and(|span| (1..=timer.focus_mode.session_ms).contains(&span))
+                    && deadline_ms.checked_sub(started_ms).is_some_and(|span| {
+                        (1..=timer.focus_mode.session_ms).contains(&span)
+                            && timer.focus_mode.timer_elapsed_ms.checked_add(span)
+                                == Some(timer.focus_mode.session_ms)
+                    })
             }
-            (FocusModeKind::Countdown, Interval::Completed) => countdown_valid,
-            (FocusModeKind::Timer, Interval::Idle) => stopwatch_elapsed_valid,
+            (FocusModeKind::Countdown, Interval::Completed) => {
+                countdown_valid
+                    && (0..=timer.focus_mode.session_ms)
+                        .contains(&timer.focus_mode.timer_elapsed_ms)
+            }
+            (FocusModeKind::Timer, Interval::Idle) => {
+                stopwatch_elapsed_valid
+                    && timer.focus_mode.session_ms == 0
+                    && timer.focus_mode.timer_elapsed_ms == 0
+            }
             (FocusModeKind::Timer, Interval::Paused { remaining_ms }) => {
                 stopwatch_elapsed_valid
                     && (0..=100 * 365 * 24 * 60 * MINUTE_MS).contains(&remaining_ms)
+                    && remaining_ms == timer.focus_mode.timer_elapsed_ms
             }
-            (FocusModeKind::Timer, Interval::Running { started_ms, .. }) => {
-                stopwatch_elapsed_valid && Timestamp::from_millisecond(started_ms).is_ok()
+            (
+                FocusModeKind::Timer,
+                Interval::Running {
+                    started_ms,
+                    deadline_ms,
+                },
+            ) => {
+                stopwatch_elapsed_valid
+                    && timer.focus_mode.session_ms == 0
+                    && Timestamp::from_millisecond(started_ms).is_ok()
+                    && Timestamp::from_millisecond(deadline_ms).is_ok()
+                    && deadline_ms == started_ms
             }
-            (FocusModeKind::Timer, Interval::Completed) => stopwatch_elapsed_valid,
+            (FocusModeKind::Timer, Interval::Completed) => {
+                stopwatch_elapsed_valid && timer.focus_mode.session_ms == 0
+            }
         };
         if !valid || !focus_valid {
             return Err(Error::Config("invalid persisted timer interval".into()));
@@ -1211,6 +1240,45 @@ mod tests {
             rejected.push(matches!(Timer::load(&path), Err(Error::Config(_))));
         }
         assert_eq!(rejected, [true, true]);
+    }
+
+    #[test]
+    fn persisted_focus_mode_elapsed_must_match_its_interval() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut countdown = Timer::default();
+        countdown.focus_mode.mode = FocusModeKind::Countdown;
+        countdown.focus_mode.session_ms = 60 * MINUTE_MS;
+        countdown.focus_mode.timer_elapsed_ms = 30 * MINUTE_MS + 1;
+        countdown.focus_mode.interval = Interval::Paused {
+            remaining_ms: 30 * MINUTE_MS,
+        };
+
+        let mut running_countdown = Timer::default();
+        running_countdown.focus_mode.mode = FocusModeKind::Countdown;
+        running_countdown.focus_mode.session_ms = 60 * MINUTE_MS;
+        running_countdown.focus_mode.timer_elapsed_ms = 10 * MINUTE_MS;
+        running_countdown.focus_mode.interval = Interval::Running {
+            started_ms: 0,
+            deadline_ms: 49 * MINUTE_MS,
+        };
+
+        let mut stopwatch = Timer::default();
+        stopwatch.focus_mode.timer_elapsed_ms = 30 * MINUTE_MS - 1;
+        stopwatch.focus_mode.interval = Interval::Paused {
+            remaining_ms: 30 * MINUTE_MS,
+        };
+
+        for (index, timer) in [countdown, running_countdown, stopwatch]
+            .into_iter()
+            .enumerate()
+        {
+            let path = directory.path().join(format!("invalid-{index}.json"));
+            timer.save(&path).unwrap();
+            assert!(
+                matches!(Timer::load(&path), Err(Error::Config(_))),
+                "inconsistent timer state {index} should be rejected"
+            );
+        }
     }
 
     #[test]
