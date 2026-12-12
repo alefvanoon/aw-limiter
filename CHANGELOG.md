@@ -6,7 +6,7 @@ All notable changes to aw-limiter are documented here. This project follows [Kee
 
 ### Added
 
-- Generic X11 window discovery and events through EWMH, with ICCCM minimize, restore, and graceful-close requests when the window manager and client support them. An Openbox/Xvfb runtime test now covers discovery, events, minimize, and restore; its first CI run and manual XFCE/Cinnamon/MATE checks are pending.
+- Generic X11 window discovery and events through EWMH, with ICCCM minimize, restore, and graceful-close requests when the window manager and client support them. An Openbox/Xvfb runtime test now covers discovery, events, minimize, and restore; its CI runtime result has not been verified here, and manual XFCE/Cinnamon/MATE checks remain pending.
 - X11 ownership markers and Hyprland per-instance recovery receipts restore only windows that can still be matched to an aw-limiter restriction after a daemon crash.
 - Hyprland socket IPC, KWin script/session-D-Bus, and GNOME Shell/session-D-Bus adapters with bounded events, session-scoped identifiers, and reversible window operations. Runtime verification remains pending for these desktops.
 - CI gates for the declared Rust floor, stable Clippy/format checks, dashboard and Brave tests, Openbox/Xvfb, i3/Xvfb, headless Sway/XWayland and Hyprland/native-Wayland runtime checks, daemon recovery from corrupt timer state, and per-user install and removal scripts.
@@ -35,6 +35,7 @@ All notable changes to aw-limiter are documented here. This project follows [Kee
 - Local calendar-day calculations now use Jiff's time-zone rules, including days whose midnight is skipped by a DST transition.
 - Daemon-backed desktop inspection and event watching now use the daemon's selected backend, avoiding a second desktop bridge connection; event subscriptions are bounded and close cleanly with the CLI client.
 - Daemon startup retries transient desktop IPC failures, serves stop requests while waiting for the compositor, and reports initialization to other CLI commands.
+- Daemon IPC accept errors use bounded exponential backoff in both startup and the main loop without blocking other events, and fallible dashboard binding happens before persisted Focus restrictions are reapplied.
 - KDE reconnect releases the previous session-bus endpoint before acquiring it for a replacement bridge connection.
 - Shutdown restores owned windows with bounded concurrency, avoiding per-window waits for an unresponsive compositor bridge.
 - The dashboard rejects cleartext remote ActivityWatch endpoints using the daemon's same loopback-only rule.
