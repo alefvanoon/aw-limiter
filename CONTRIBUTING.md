@@ -29,7 +29,7 @@ sh scripts/test-install.sh
 sh scripts/test-x11-runtime.sh
 sh scripts/test-i3-runtime.sh
 sh scripts/test-sway-runtime.sh
-HYPRLAND_BINARY=/path/to/Hyprland AW_LIMITER_WAYLAND_TEST_CLIENT=/usr/bin/weston-simple-shm sh scripts/test-hyprland-runtime.sh
+AQ_DRM_DEVICES=/dev/dri/cardN HYPRLAND_BINARY=/path/to/Hyprland AW_LIMITER_WAYLAND_TEST_CLIENT=/usr/bin/weston-simple-shm sh scripts/test-hyprland-runtime.sh
 ```
 
 See [Dependency policy](docs/dependencies.md) for installing cargo-deny and generating the third-party license inventory.

@@ -191,7 +191,21 @@ jobs:
       - name: Install the native Wayland test client
         run: |
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends dbus weston
+          sudo apt-get install --yes --no-install-recommends dbus weston seatd
+
+      - name: Provide a virtual DRM display for Hyprland
+        run: |
+          if ! modinfo vkms >/dev/null 2>&1; then
+            sudo apt-get install --yes --no-install-recommends "linux-modules-extra-$(uname -r)"
+          fi
+          sudo modprobe vkms
+          sudo udevadm settle
+          card=$(find /sys/devices/platform/vkms* -name 'card[0-9]*' -type d | grep -E '/drm/card[0-9]+$' | head -n1)
+          test -c "/dev/dri/${card##*/}"
+          echo "AQ_DRM_DEVICES=/dev/dri/${card##*/}" >> "$GITHUB_ENV"
+          sudo systemctl stop seatd.service
+          sudo systemd-run --unit=aw-test-seatd --setenv=SEATD_VTBOUND=0 /usr/bin/seatd -g "$(id -gn)"
+          echo "SEATD_SOCK=/run/seatd.sock" >> "$GITHUB_ENV"
 
       - name: Install Rust toolchain
         run: rustup toolchain install stable --profile minimal
@@ -202,8 +216,12 @@ jobs:
       - name: Exercise Hyprland IPC with a native Wayland window
         env:
           HYPRLAND_BINARY: ${{ runner.temp }}/hyprland/bin/Hyprland
+          LIBSEAT_BACKEND: seatd
+          LIBGL_ALWAYS_SOFTWARE: "1"
           AW_LIMITER_WAYLAND_TEST_CLIENT: /usr/bin/weston-simple-shm
-        run: sh scripts/test-hyprland-runtime.sh
+        run: |
+          test -S "$SEATD_SOCK"
+          sh scripts/test-hyprland-runtime.sh
 
   release:
     name: Publish tagged Linux release

@@ -26,8 +26,10 @@ if [ -z "$wayland_test_client" ] || [ ! -x "$wayland_test_client" ]; then
     exit 2
 fi
 
-test_dir=$(mktemp -d)
-runtime_dir="$test_dir/runtime"
+# Leave room for Hyprland's commit/timestamp signature in sockaddr_un.
+: "${AQ_DRM_DEVICES:?Select a dedicated virtual DRM device for the isolated Hyprland test}"
+test_dir=$(mktemp -d /tmp/aw.XXXXXXXX)
+runtime_dir="$test_dir"
 mkdir -p "$runtime_dir" "$test_dir/home" "$test_dir/config" "$test_dir/state" "$test_dir/cache"
 chmod 0700 "$runtime_dir"
 config="$test_dir/hyprland.lua"
@@ -48,8 +50,10 @@ cleanup() {
         kill "$compositor_pid" 2>/dev/null || true
         wait "$compositor_pid" 2>/dev/null || true
     fi
-    if [ "$status" -ne 0 ] && [ -s "$compositor_log" ]; then
-        cat "$compositor_log" >&2
+    if [ "$status" -ne 0 ]; then
+        for log in "$compositor_log" "$runtime_dir"/hypr/*/hyprland.log; do
+            if [ -f "$log" ]; then tail -n 120 "$log" >&2; fi
+        done
     fi
     rm -rf -- "$test_dir"
     exit "$status"
@@ -77,7 +81,6 @@ XDG_CURRENT_DESKTOP=Hyprland \
 XDG_RUNTIME_DIR="$runtime_dir" \
 XDG_SESSION_TYPE=wayland \
 XDG_STATE_HOME="$test_dir/state" \
-HYPRLAND_HEADLESS_ONLY=1 \
 HYPRLAND_NO_SD_VARS=1 \
 HYPRLAND_NO_SD_TARGET=1 \
 HYPRLAND_NO_SD_NOTIFY=1 \
@@ -94,7 +97,7 @@ while [ "$attempt" -lt 200 ]; do
         fi
     done
     for candidate in "$runtime_dir"/hypr/*/.socket.sock; do
-        if [ -S "$candidate" ]; then
+        if [ -S "$candidate" ] && [ -S "${candidate%/*}/.socket2.sock" ]; then
             command_socket=$candidate
             break
         fi
@@ -125,6 +128,8 @@ export XDG_RUNTIME_DIR="$runtime_dir"
 export WAYLAND_DISPLAY="$wayland_display"
 export XDG_CURRENT_DESKTOP=Hyprland
 export XDG_SESSION_TYPE=wayland
+export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
 export HOME="$test_dir/home"
 export XDG_CONFIG_HOME="$test_dir/config"
 export XDG_STATE_HOME="$test_dir/state"
