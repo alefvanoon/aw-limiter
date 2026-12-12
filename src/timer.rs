@@ -43,6 +43,14 @@ pub enum FocusModeKind {
     Countdown,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimerScreen {
+    #[default]
+    Pomodoro,
+    FocusMode,
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Durations {
@@ -96,6 +104,9 @@ impl Durations {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TimerCommand {
+    SelectView {
+        view: TimerScreen,
+    },
     Select {
         mode: TimerMode,
     },
@@ -132,6 +143,7 @@ pub struct DayView {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct TimerView {
+    pub selected_view: TimerScreen,
     pub mode: TimerMode,
     pub phase: TimerPhase,
     pub deadline_ms: Option<i64>,
@@ -200,6 +212,8 @@ struct DayTotal {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Timer {
+    #[serde(default)]
+    selected_view: TimerScreen,
     durations: Durations,
     mode: TimerMode,
     interval: Interval,
@@ -441,6 +455,10 @@ impl Timer {
     pub(crate) fn apply(&mut self, command: TimerCommand, now: i64) -> Result<()> {
         self.validate_command(&command)?;
         match command {
+            TimerCommand::SelectView { view } => {
+                self.selected_view = view;
+                Ok(())
+            }
             TimerCommand::SelectFocusMode { .. }
             | TimerCommand::StartFocusMode
             | TimerCommand::PauseFocusMode
@@ -675,6 +693,7 @@ impl Timer {
             })
             .collect();
         TimerView {
+            selected_view: self.selected_view,
             mode: self.mode,
             phase: match self.interval {
                 Interval::Idle => TimerPhase::Idle,
@@ -1288,6 +1307,32 @@ mod tests {
             assert!(quarantined_path.exists());
             assert_eq!(fs::read(quarantined_path).unwrap(), contents);
         }
+    }
+
+    #[test]
+    fn selected_timer_view_survives_reload_and_legacy_state_defaults_to_pomodoro() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("timer.json");
+        let mut timer = Timer::default();
+        let command = serde_json::to_vec(&TimerCommand::SelectView {
+            view: TimerScreen::FocusMode,
+        })
+        .unwrap();
+        timer
+            .apply(serde_json::from_slice(&command).unwrap(), 0)
+            .unwrap();
+        timer.save(&path).unwrap();
+
+        let restored = Timer::load(&path).unwrap();
+        assert_eq!(restored.view(0).selected_view, TimerScreen::FocusMode);
+
+        let mut legacy_state = serde_json::to_value(Timer::default()).unwrap();
+        legacy_state
+            .as_object_mut()
+            .unwrap()
+            .remove("selected_view");
+        let migrated: Timer = serde_json::from_value(legacy_state).unwrap();
+        assert_eq!(migrated.view(0).selected_view, TimerScreen::Pomodoro);
     }
 
     #[test]

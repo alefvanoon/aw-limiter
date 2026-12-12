@@ -5,7 +5,6 @@ const $ = (id) => document.getElementById(id);
 const modes = { focus: 'Focus', short_break: 'Short break', long_break: 'Long break' };
 const routes = ['focus', 'distractions', 'activity', 'settings'];
 const svgNS = 'http://www.w3.org/2000/svg';
-const TIMER_VIEW_STORAGE_KEY = 'aw-limiter.timer-view';
 
 export function timerRemaining(timer, now = Date.now()) {
   const remaining = timer.phase === 'running' ? timer.deadline_ms - now : timer.remaining_ms;
@@ -19,22 +18,10 @@ export function clockText(milliseconds) {
 
 const sessionIsActive = (clock) => clock?.phase === 'running' || clock?.phase === 'paused';
 
-export function restoredTimerView(timer, preferred = 'pomodoro') {
+export function restoredTimerView(timer) {
   if (sessionIsActive(timer?.focus_mode)) return 'focus_mode';
   if (sessionIsActive(timer)) return 'pomodoro';
-  return preferred === 'focus_mode' ? 'focus_mode' : 'pomodoro';
-}
-
-function readTimerViewPreference() {
-  try {
-    return localStorage.getItem(TIMER_VIEW_STORAGE_KEY) === 'focus_mode' ? 'focus_mode' : 'pomodoro';
-  } catch {
-    return 'pomodoro';
-  }
-}
-
-function saveTimerViewPreference(view) {
-  try { localStorage.setItem(TIMER_VIEW_STORAGE_KEY, view); } catch { /* Storage can be disabled by the browser. */ }
+  return timer?.selected_view === 'focus_mode' ? 'focus_mode' : 'pomodoro';
 }
 
 export function focusStartConflict(timer, timerView) {
@@ -119,7 +106,7 @@ function message(id, value) {
 function startDashboard() {
   let route;
   let timer = null;
-  let timerView = readTimerViewPreference();
+  let timerView = 'pomodoro';
   let timerViewResolved = false;
   let timerUpdatedAt = Date.now();
   let status = null;
@@ -194,6 +181,7 @@ function startDashboard() {
     const active = phase === 'running' || phase === 'paused';
     for (const button of document.querySelectorAll('[data-timer-view]')) {
       button.setAttribute('aria-pressed', String(button.dataset.timerView === timerView));
+      button.disabled = timerBusy || !timer;
     }
     $('pomodoro-mode-picker').hidden = focusMode;
     $('focus-mode-picker').hidden = !focusMode;
@@ -345,8 +333,7 @@ function startDashboard() {
     timer = results[2].status === 'fulfilled' ? results[2].value : null;
     timerUpdatedAt = Date.now();
     if (!timerViewResolved && timer) {
-      timerView = restoredTimerView(timer, timerView);
-      saveTimerViewPreference(timerView);
+      timerView = restoredTimerView(timer);
       timerViewResolved = true;
     }
     const failed = results.find(result => result.status === 'rejected');
@@ -363,14 +350,15 @@ function startDashboard() {
     return snapshot;
   }
 
-  async function timerAction(action, mode) {
+  async function timerAction(action, value) {
     if (timerBusy || !timer) return;
+    const argument = action === 'select_view' ? {view: value} : value ? {mode: value} : {};
     ++requestVersion;
     timerBusy = true;
     message('timer-error', '');
     renderFocus();
     try {
-      timer = await api('/api/timer', {method:'POST', body:{action, ...(mode ? {mode} : {})}});
+      timer = await api('/api/timer', {method:'POST', body:{action, ...argument}});
       timerUpdatedAt = Date.now();
       renderFocus();
       await refresh();
@@ -391,9 +379,12 @@ function startDashboard() {
   $('timer-end').addEventListener('click', () => void timerAction(timerView === 'focus_mode' ? 'end_focus_mode' : 'end'));
   for (const button of document.querySelectorAll('[data-timer-view]')) {
     button.addEventListener('click', () => {
-      timerView = button.dataset.timerView;
-      saveTimerViewPreference(timerView);
-      renderFocus();
+      const view = button.dataset.timerView;
+      if (view !== timerView) {
+        timerView = view;
+        renderFocus();
+        void timerAction('select_view', view);
+      }
     });
   }
   for (const button of document.querySelectorAll('[data-focus-mode]')) button.addEventListener('click', () => {

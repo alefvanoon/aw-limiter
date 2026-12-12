@@ -6,6 +6,10 @@ use aw_limiter::{
         DashboardHttpState, DashboardOperation, PolicyWriteError, authorize_mutating_request,
         router,
     },
+    timer::{
+        DayView, Durations, FocusModeKind, FocusModeView, TimerCommand, TimerMode, TimerPhase,
+        TimerScreen, TimerView,
+    },
 };
 use axum::{
     body::{Body, to_bytes},
@@ -533,6 +537,70 @@ async fn timer_replies_reflect_daemon_validation() {
         task.await.unwrap().unwrap().status(),
         StatusCode::BAD_REQUEST
     );
+}
+
+#[tokio::test]
+async fn timer_view_selection_is_persisted_through_the_dashboard_api() {
+    let (app, mut queue) = app();
+    let task = tokio::spawn(
+        app.oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/timer")
+                .header("host", AUTHORITY)
+                .header("origin", ORIGIN)
+                .header("cookie", "aw_limiter_session=test-session-token")
+                .body(Body::from(
+                    r#"{"action":"select_view","view":"focus_mode"}"#,
+                ))
+                .unwrap(),
+        ),
+    );
+
+    let DashboardOperation::Timer {
+        command: Some(command),
+        responder,
+    } = queue.recv().await.unwrap()
+    else {
+        panic!("expected timer view selection command");
+    };
+    assert!(matches!(
+        command,
+        TimerCommand::SelectView {
+            view: TimerScreen::FocusMode
+        }
+    ));
+    responder
+        .send(Ok(TimerView {
+            selected_view: TimerScreen::FocusMode,
+            mode: TimerMode::Focus,
+            phase: TimerPhase::Idle,
+            deadline_ms: None,
+            remaining_ms: 25 * 60_000,
+            duration_ms: 25 * 60_000,
+            durations: Durations::default(),
+            focus_mode: FocusModeView {
+                mode: FocusModeKind::Timer,
+                phase: TimerPhase::Idle,
+                deadline_ms: None,
+                remaining_ms: 0,
+                elapsed_ms: 0,
+                duration_ms: 0,
+            },
+            week: Vec::new(),
+            today: DayView {
+                date: "2026-12-12".into(),
+                focus_seconds: 0,
+                completed: 0,
+            },
+        }))
+        .unwrap();
+
+    let response = task.await.unwrap().unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["selected_view"], "focus_mode");
 }
 
 #[tokio::test]

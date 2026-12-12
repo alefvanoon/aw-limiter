@@ -17,19 +17,23 @@ test('timer view restores the active or previously selected session', () => {
   assert.equal(restoredTimerView({
     phase: 'idle',
     focus_mode: {phase: 'running'},
-  }, 'pomodoro'), 'focus_mode');
+    selected_view: 'pomodoro',
+  }), 'focus_mode');
   assert.equal(restoredTimerView({
-    phase: 'paused',
+    phase: 'running',
     focus_mode: {phase: 'idle'},
-  }, 'focus_mode'), 'pomodoro');
+    selected_view: 'focus_mode',
+  }), 'pomodoro');
   assert.equal(restoredTimerView({
     phase: 'completed',
     focus_mode: {phase: 'completed'},
-  }, 'focus_mode'), 'focus_mode');
+    selected_view: 'focus_mode',
+  }), 'focus_mode');
   assert.equal(restoredTimerView({
     phase: 'completed',
     focus_mode: {phase: 'completed'},
-  }, 'invalid'), 'pomodoro');
+    selected_view: 'invalid',
+  }), 'pomodoro');
 });
 
 test('focus timer views prevent starting overlapping focus sessions', () => {
