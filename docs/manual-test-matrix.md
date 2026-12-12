@@ -33,6 +33,7 @@ For each implemented desktop, verify: `desktop detect --json`, windows and focus
 | Window snapshot and focus | Passed | `desktop windows --json` returned 10 windows and `desktop focused --json` returned a focused window through daemon IPC. Window titles were not retained in the test report. |
 | Event subscription and shutdown | Passed | `desktop watch` received i3 updates through the daemon event stream and stopped on client disconnect; `aw-limiter stop` shut down the isolated daemon cleanly. |
 | Stop while desktop IPC is unavailable | Automated integration passed | The real daemon binary retried a missing i3 socket, acknowledged `aw-limiter stop` through its startup control socket, and exited cleanly. |
+| XDG state socket fallback | Automated integration passed | With `XDG_RUNTIME_DIR` unset, a daemon and CLI used `$XDG_STATE_HOME/aw-limiter/runtime/control.sock`; the test verified the directory is owner-only, the socket is mode 0600, and the CLI stopped the daemon successfully. |
 | Shutdown restore behavior | Automated regression passed | The mock backend synchronizes two restore requests to verify they run concurrently; this prevents a stalled compositor bridge from adding one request timeout per restricted window. A live slow-bridge shutdown test remains pending. |
 
 ## Brave website enforcement
