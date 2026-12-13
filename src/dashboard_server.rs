@@ -305,7 +305,11 @@ async fn status(State(state): State<DashboardHttpState>, headers: HeaderMap) -> 
     if !host_matches(&headers, &state.authority) {
         return forbidden();
     }
-    status_response(state.status.borrow().clone(), &state.website_rules)
+    status_response(
+        state.status.borrow().clone(),
+        &state.website_rules,
+        state.policy.borrow().revision,
+    )
 }
 
 async fn policy(State(state): State<DashboardHttpState>, headers: HeaderMap) -> Response {
@@ -348,16 +352,22 @@ fn policy_response(
     )
 }
 
-fn status_response(status: DashboardStatus, bridge: &WebsiteBridge) -> Response {
+fn status_response(
+    status: DashboardStatus,
+    bridge: &WebsiteBridge,
+    policy_revision: u64,
+) -> Response {
     #[derive(Serialize)]
     struct WebStatus {
         #[serde(flatten)]
         status: DashboardStatus,
+        policy_revision: u64,
         website_enforcement: crate::website::bridge::BridgeStatus,
     }
     no_store(
         axum::Json(WebStatus {
             status,
+            policy_revision,
             website_enforcement: bridge.status(),
         })
         .into_response(),
@@ -464,7 +474,9 @@ async fn set_focus(
         );
     }
     match timeout(OPERATION_TIMEOUT, response).await {
-        Ok(Ok(Ok(status))) => status_response(status, &state.website_rules),
+        Ok(Ok(Ok(status))) => {
+            status_response(status, &state.website_rules, state.policy.borrow().revision)
+        }
         Ok(Ok(Err(error))) => api_error(StatusCode::BAD_REQUEST, error),
         _ => api_error(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -489,7 +501,9 @@ async fn refresh_apps(State(state): State<DashboardHttpState>, headers: HeaderMa
         );
     }
     match timeout(OPERATION_TIMEOUT, response).await {
-        Ok(Ok(Ok(status))) => status_response(status, &state.website_rules),
+        Ok(Ok(Ok(status))) => {
+            status_response(status, &state.website_rules, state.policy.borrow().revision)
+        }
         Ok(Ok(Err(error))) => api_error(StatusCode::SERVICE_UNAVAILABLE, error),
         _ => api_error(
             StatusCode::SERVICE_UNAVAILABLE,

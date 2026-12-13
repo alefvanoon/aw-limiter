@@ -143,6 +143,7 @@ pub struct DayView {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct TimerView {
+    pub sampled_at_ms: i64,
     pub selected_view: TimerScreen,
     pub mode: TimerMode,
     pub phase: TimerPhase,
@@ -693,6 +694,7 @@ impl Timer {
             })
             .collect();
         TimerView {
+            sampled_at_ms: now,
             selected_view: self.selected_view,
             mode: self.mode,
             phase: match self.interval {

@@ -572,6 +572,7 @@ async fn timer_view_selection_is_persisted_through_the_dashboard_api() {
     ));
     responder
         .send(Ok(TimerView {
+            sampled_at_ms: 0,
             selected_view: TimerScreen::FocusMode,
             mode: TimerMode::Focus,
             phase: TimerPhase::Idle,

@@ -108,7 +108,7 @@ function startDashboard() {
   let timer = null;
   let timerView = 'pomodoro';
   let timerViewResolved = false;
-  let timerUpdatedAt = Date.now();
+
   let status = null;
   let policy = null;
   let policyAvailable = false;
@@ -158,7 +158,7 @@ function startDashboard() {
     if (!clock) return;
     const focusTimer = focusMode && clock.mode === 'timer';
     const remaining = focusTimer
-      ? clock.elapsed_ms + (clock.phase === 'running' ? Math.max(0, Date.now() - timerUpdatedAt) : 0)
+      ? focusElapsed(clock, timer.sampled_at_ms)
       : timerRemaining(clock);
     const label = clockText(remaining);
     if ($('countdown').textContent !== label) $('countdown').textContent = label;
@@ -325,13 +325,17 @@ function startDashboard() {
 
   async function refresh() {
     const version = ++requestVersion;
-    const results = await Promise.allSettled(['/api/status', '/api/policy', '/api/timer'].map(path => api(path)));
+    const statusRequest = api('/api/status');
+    const policyRequest = statusRequest.then(
+      current => policyAvailable && samePolicy(current, policy) ? policy : api('/api/policy'),
+      () => api('/api/policy'),
+    );
+    const results = await Promise.allSettled([statusRequest, policyRequest, api('/api/timer')]);
     if (version !== requestVersion) return;
     status = results[0].status === 'fulfilled' ? results[0].value : null;
     policyAvailable = results[1].status === 'fulfilled';
     if (policyAvailable) policy = results[1].value;
     timer = results[2].status === 'fulfilled' ? results[2].value : null;
-    timerUpdatedAt = Date.now();
     if (!timerViewResolved && timer) {
       timerView = restoredTimerView(timer);
       timerViewResolved = true;
@@ -359,7 +363,6 @@ function startDashboard() {
     renderFocus();
     try {
       timer = await api('/api/timer', {method:'POST', body:{action, ...argument}});
-      timerUpdatedAt = Date.now();
       renderFocus();
       await refresh();
     } catch (error) { message('timer-error', error.message); }
@@ -420,3 +423,11 @@ function startDashboard() {
 }
 
 if (typeof document !== 'undefined') startDashboard();
+
+export function samePolicy(status, cached) {
+  return Number.isSafeInteger(status?.policy_revision) && cached?.revision === status.policy_revision;
+}
+
+export function focusElapsed(clock, sampledAt, now = Date.now()) {
+  return clock.elapsed_ms + (clock.phase === 'running' ? Math.max(0, now - sampledAt) : 0);
+}
