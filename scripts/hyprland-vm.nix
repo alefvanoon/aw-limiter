@@ -12,6 +12,8 @@ let
   } ''
     install -Dm755 ${testBin} "$out/bin/hyprland-test"
     install -Dm755 ${client} "$out/bin/weston-simple-shm"
+    # runCommand does not run the standard fixup phase.
+    autoPatchelf "$out/bin"
   '';
   run = pkgs.writeShellScriptBin "test-limiter" ''
     export HYPRLAND_BINARY=${hypr}/bin/Hyprland
