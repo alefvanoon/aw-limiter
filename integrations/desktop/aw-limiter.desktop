@@ -1,0 +1,19 @@
+[Desktop Entry]
+Type=Application
+Name=aw-limiter
+GenericName=Focus Timer
+Comment=Start a focus session and manage distractions
+Exec=aw-limiter-launch
+Icon=aw-limiter
+Terminal=false
+Categories=Utility;Clock;
+Keywords=Focus;Pomodoro;Timer;ActivityWatch;Distractions;
+Actions=EnableAutostart;DisableAutostart;
+
+[Desktop Action EnableAutostart]
+Name=Start daemon at login
+Exec=aw-limiter-launch --enable-autostart
+
+[Desktop Action DisableAutostart]
+Name=Stop starting at login
+Exec=aw-limiter-launch --disable-autostart

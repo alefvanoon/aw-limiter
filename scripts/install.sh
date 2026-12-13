@@ -99,6 +99,18 @@ install -m 0755 "$binaries/aw-limiter" "$bin_dir/aw-limiter"
 install -m 0755 "$binaries/aw-limiter-native-host" "$bin_dir/aw-limiter-native-host"
 install -m 0644 "$repo_root/integrations/systemd/aw-limiter.service" "$service_dir/aw-limiter.service"
 
+desktop="$repo_root/integrations/desktop"
+data_home=${XDG_DATA_HOME:-}
+case "$data_home" in /*) ;; *) data_home="$home_dir/.local/share" ;; esac
+install -m 0755 "$desktop/aw-limiter-launch" "$bin_dir/aw-limiter-launch"
+install -Dm644 "$desktop/aw-limiter.svg" "$data_home/icons/hicolor/scalable/apps/aw-limiter.svg"
+mkdir -p "$data_home/applications"
+entry=$(mktemp "$data_home/applications/.aw-limiter.XXXXXX")
+trap 'rm -f -- "$entry"' EXIT
+"$bin_dir/aw-limiter-launch" --install-entry "$desktop/aw-limiter.desktop" > "$entry"
+chmod 0644 "$entry"
+mv -fT "$entry" "$data_home/applications/aw-limiter.desktop"
+
 if [ -n "$extension_id" ]; then
     "$bin_dir/aw-limiter" browser install "$extension_id" --channel "$channel"
 else
@@ -107,7 +119,7 @@ else
 fi
 
 cat <<EOF
-Installed aw-limiter binaries and user service unit.
+Installed aw-limiter binaries, desktop launcher, icon and user service unit.
 
 The service has not been enabled. Start the daemon from your desktop session,
 or import the session environment and then enable the user service:

@@ -4,6 +4,11 @@ All notable changes to aw-limiter are documented here. This project follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- Desktop launcher, scalable app icon and optional XDG login startup.
+- Arch source and binary packaging recipes with desktop integration.
+
 ## [0.1.0] - 2026-12-13
 
 Start a Pomodoro or an open-ended Focus session in the local dashboard. Choose distracting apps and Brave sites, or use ActivityWatch to enforce independent daily limits. The daemon keeps working when the dashboard closes.

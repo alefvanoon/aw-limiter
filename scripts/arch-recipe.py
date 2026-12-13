@@ -16,7 +16,7 @@ pkgdesc='Linux focus timer and application limiter with ActivityWatch integratio
 arch=('x86_64' 'aarch64')
 url='https://github.com/alefvanoon/aw-limiter'
 license=('MPL-2.0')
-depends=('glibc' 'gcc-libs')
+depends=('glibc' 'gcc-libs' 'xdg-utils')
 optdepends=('libnotify: timer notifications')
 provides=("aw-limiter=$pkgver")
 conflicts=('aw-limiter')
@@ -32,7 +32,9 @@ for arch in ("x86_64", "aarch64"):
 print("""
 package() {
     cd "$srcdir/aw-limiter-${_tag}-${CARCH}-unknown-linux-gnu"
-    install -Dm755 -t "$pkgdir/usr/bin" bin/*
+    install -Dm755 -t "$pkgdir/usr/bin" bin/* integrations/desktop/aw-limiter-launch
+    install -Dm644 -t "$pkgdir/usr/share/applications" integrations/desktop/aw-limiter.desktop
+    install -Dm644 -t "$pkgdir/usr/share/icons/hicolor/scalable/apps" integrations/desktop/aw-limiter.svg
     install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE THIRD_PARTY_*
     install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname" README.md docs/*.md
     install -d "$pkgdir/usr/share/aw-limiter" "$pkgdir/usr/lib/systemd/user"

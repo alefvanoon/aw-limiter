@@ -3,11 +3,25 @@
 [![standard-readme compliant](https://img.shields.io/badge/readme%20style-standard-brightgreen.svg?style=flat-square)](https://github.com/RichardLitt/standard-readme)
 [![CI](https://github.com/alefvanoon/aw-limiter/actions/workflows/ci.yml/badge.svg)](https://github.com/alefvanoon/aw-limiter/actions/workflows/ci.yml)
 
-Cross-desktop application window limiter for Linux
+[![Latest release](https://img.shields.io/github/v/release/alefvanoon/aw-limiter)](https://github.com/alefvanoon/aw-limiter/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/alefvanoon/aw-limiter/total)](https://github.com/alefvanoon/aw-limiter/releases)
 
-`aw-limiter` is a voluntary focus and application-limiting tool for Linux desktop sessions. It combines desktop window enforcement with ActivityWatch usage history and provides a standalone local web dashboard for timers, application rules, and website rules.
+**A focus timer for Linux that can close or hide distracting apps and pause websites in Brave.**
 
-The daemon owns the focus session and restrictions. The CLI and dashboard communicate with it over a per-user Unix socket and loopback HTTP. ActivityWatch remains the source of active application and browser usage; aw-limiter does not modify ActivityWatch data.
+[Download for Linux](https://github.com/alefvanoon/aw-limiter/releases/latest) · [Install and upgrade](docs/install.md) · [Desktop compatibility](#compatibility)
+
+![Pomodoro timer set to 25 minutes in the aw-limiter dashboard](docs/screenshots/focus.png)
+
+Choose a Pomodoro or an open-ended focus session. Close the dashboard whenever you like. The daemon keeps the timer and restrictions running. Connect ActivityWatch for daily limits based on active usage. Focus sessions work without it.
+
+<details>
+<summary>See app selection and settings</summary>
+
+![Select distracting applications](docs/screenshots/distractions.png)
+
+![Configure session lengths, ActivityWatch and window behavior](docs/screenshots/settings.png)
+
+</details>
 
 ## Table of Contents
 
@@ -47,7 +61,9 @@ See [SECURITY.md](SECURITY.md) for private vulnerability reporting and [`docs/pr
 
 ## Background
 
-ActivityWatch provides historical active-time data. aw-limiter separately applies restrictions at the desktop or browser level. The repository includes adapters for i3/Sway IPC, generic X11 EWMH/ICCCM, Hyprland IPC, KDE Plasma through a KWin script, and a GNOME Shell source prototype. The KDE, GNOME, Hyprland, Sway, and generic X11 paths compile and have automated protocol tests, but still need runtime verification in their named sessions. Brave website Focus rules and a live ActivityWatch daily-limit redirect have been smoke-tested with isolated profiles. A normal sandboxed Brave launch failed here because this host rejected user namespace creation; normal sandboxed operation on a standard Linux desktop still needs verification. Website smoke tests used `--no-sandbox --no-zygote`. The GNOME prototype has no supported Shell major and is omitted from release archives; its receipt-state logic is unit-tested but still needs a live Shell test. i3 is the only desktop environment fully exercised end to end here.
+ActivityWatch provides historical active time through its read-only API. The daemon handles desktop enforcement and serves the dashboard on the local machine. The CLI uses a per-user Unix socket. See the [architecture](ARCHITECTURE.md) for backend details.
+
+Brave website Focus rules and a live ActivityWatch daily-limit redirect have been smoke-tested with isolated profiles. A normal sandboxed Brave launch failed here because this host rejected user namespace creation; normal sandboxed operation on a standard Linux desktop still needs verification. Website smoke tests used `--no-sandbox --no-zygote`. The GNOME prototype has no supported Shell major and is omitted from release archives; its receipt-state logic is unit-tested but still needs a live Shell test. i3 is the only desktop environment fully exercised end to end here.
 
 The timer, application selection, daily limits, and website selection live in aw-limiter's own web app; they are not configured in the ActivityWatch dashboard. ActivityWatch is accessed through its read-only HTTP API, which defaults to `http://localhost:5600/`.
 
@@ -56,7 +72,9 @@ The timer, application selection, daily limits, and website selection live in aw
 Download the [Linux release](https://github.com/alefvanoon/aw-limiter/releases)
 for x86_64 or aarch64, [verify and extract the archive](docs/install.md#install-a-prebuilt-linux-release),
 then run `./install.sh`. Start `aw-limiter daemon` in your desktop session.
-The release also provides a PKGBUILD for Arch Linux.
+Arch Linux users can [build either the source or binary package](packaging/aur/README.md).
+
+The current source installer adds **aw-limiter** to your application menu. Select it to start or reuse the daemon and open the dashboard. [Login startup](docs/install.md#desktop-launcher-and-login-startup) is optional. The original v0.1.0 archives predate the launcher.
 
 ### Dependencies
 
@@ -212,15 +230,15 @@ An environment is marked runtime-tested only after being exercised in that deskt
 | Environment | Implementation status | Runtime status |
 |---|---|---|
 | i3 / X11 | Implemented | Runtime-verified: window listing, focus, events, graceful Focus close, and scratchpad hide/restore for tiled and floating windows. Automated tests cover pause releasing Focus enforcement and resume reapplying it; a live i3 test confirmed a matching window remains visible while paused and is closed gracefully after resume. |
-| Sway / Wayland | Implemented using i3-compatible IPC | Headless Sway/XWayland IPC and scratchpad CI test configured; CI runtime result has not been verified here. Native Wayland metadata and real-session verification remain pending. |
-| Generic X11 (XFCE, Cinnamon, MATE, Openbox) | Implemented with EWMH discovery/events and ICCCM minimize/restore where supported | Discovery, events, and unsupported-minimize behavior probed on i3's X server; Openbox/Xvfb CI runtime result has not been verified here |
+| Sway / Wayland | Implemented using i3-compatible IPC | Sway/XWayland discovery, events and scratchpad hide/restore passed in headless CI. Native Wayland metadata and real-session verification remain pending. |
+| Generic X11 (XFCE, Cinnamon, MATE, Openbox) | Implemented with EWMH discovery/events and ICCCM minimize/restore where supported | Openbox/Xvfb discovery, events, minimize and restore passed in CI. XFCE, Cinnamon and MATE need individual session tests. |
 | KDE Plasma 6 (Wayland/X11) | KWin script and session D-Bus bridge implemented; compiled and protocol-tested | Script-reload ownership recovery has Rust and script-level regression tests; Plasma runtime verification is pending. Install the KWin script described in [`docs/install.md`](docs/install.md) |
 | GNOME (Wayland/X11) | Source prototype and session D-Bus adapter; Rust protocol tests, JavaScript syntax check, and receipt-state unit tests | Runtime verification pending; no installable extension or supported Shell major is shipped |
-| Hyprland | Native command/event socket adapter implemented; compiled and protocol-tested | Headless Hyprland/native Wayland CI test configured against pinned 0.57.2; CI runtime result has not been verified here. This uses Hyprland's test-only headless launch path; interactive-session checks remain pending. |
+| Hyprland | Native command and event sockets | Native Wayland discovery, focus, special workspace hide/restore and close passed in a NixOS VM with a VirtIO GPU. Interactive desktop testing remains pending. |
 | ActivityWatch application limits | Implemented | A one-second daily limit blocked a disposable Xmessage window on i3 and graceful daemon shutdown restored its original workspace. Live AFK-exclusion, outage-retention, and day-rollover checks remain pending. |
 | Brave website enforcement | MV3 extension and native host implemented | Focus block/unblock, daemon-disconnect cleanup, ActivityWatch daily-limit redirect, and an already-open-page overlay preserving form state were smoke-tested with isolated profiles. Ordinary sandboxed Brave startup remains unverified. |
 
-See the [manual test matrix](docs/manual-test-matrix.md) for detailed verification status and remaining checks. Wayland has no universal window-management API, so KDE and GNOME use desktop-specific bridges, while Sway and Hyprland use their compositor IPC.
+See the [v0.1.0 CI results](https://github.com/alefvanoon/aw-limiter/actions/runs/49108528825) and [manual test matrix](docs/manual-test-matrix.md) for detailed verification status and remaining checks. Wayland has no universal window-management API, so KDE and GNOME use desktop-specific bridges, while Sway and Hyprland use their compositor IPC.
 
 ## Configuration
 
@@ -264,7 +282,7 @@ sh scripts/test-sway-runtime.sh
 AQ_DRM_DEVICES=/dev/dri/cardN HYPRLAND_BINARY=/path/to/Hyprland AW_LIMITER_WAYLAND_TEST_CLIENT=/usr/bin/weston-simple-shm sh scripts/test-hyprland-runtime.sh
 ```
 
-The headless X11 runtime test requires Xvfb, Openbox, and `x11-utils`; the i3 runtime test requires Xvfb and i3; the Sway runtime test requires Sway, XWayland, and a headless-capable wlroots build; the Hyprland runtime test requires a Hyprland build, Weston test client, D-Bus session, and a dedicated virtual DRM device (replace `cardN` with the VKMS card available to your seat). CI installs or fetches these dependencies. The Sway test covers compositor IPC and an XWayland window, not native Wayland application metadata. The Hyprland test exercises native Wayland metadata and compositor IPC in a pinned, test-only headless session, not a fully interactive compositor. Install `cargo-deny` using the steps in [`docs/dependencies.md`](docs/dependencies.md) before running the dependency policy check. The remaining desktop and website integration matrix requires the appropriate graphical session, ActivityWatch, and Brave. Consult [`ARCHITECTURE.md`](ARCHITECTURE.md) and [`docs/manual-test-matrix.md`](docs/manual-test-matrix.md) before changing backend behavior. CI checks the declared Rust 1.89 floor and stable; its passing checks are the release baseline.
+The headless X11 runtime test requires Xvfb, Openbox, and `x11-utils`; the i3 runtime test requires Xvfb and i3; the Sway runtime test requires Sway, XWayland, and a headless-capable wlroots build; the Hyprland runtime test requires a Hyprland build, Weston test client, D-Bus session, and a dedicated virtual DRM device (replace `cardN` with the VKMS card available to your seat). CI installs or fetches these dependencies. The Sway test covers compositor IPC and an XWayland window, not native Wayland application metadata. CI runs the Hyprland test inside a NixOS VM with a VirtIO GPU. Install `cargo-deny` using the steps in [`docs/dependencies.md`](docs/dependencies.md) before running the dependency policy check. The remaining desktop and website integration matrix requires the appropriate graphical session, ActivityWatch, and Brave. Consult [`ARCHITECTURE.md`](ARCHITECTURE.md) and [`docs/manual-test-matrix.md`](docs/manual-test-matrix.md) before changing backend behavior. CI checks the declared Rust 1.89 floor and stable; its passing checks are the release baseline.
 
 ## Releases
 

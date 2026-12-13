@@ -62,6 +62,16 @@ The recipe downloads and verifies the matching binary archive. Extensions
 are under `/usr/share/aw-limiter/extensions`. Use pacman to remove
 `aw-limiter-bin`. Avoid mixing this system install with a per-user install.
 
+## Desktop launcher and login startup
+
+Source installs from the current branch and the recipes under `packaging/aur` include a launcher. The original v0.1.0 downloads use the manual daemon command. Install `xdg-utils` for opening the browser and optionally `libnotify` for desktop notifications.
+
+Choose **aw-limiter** from the application menu or run `aw-limiter-launch`. It opens the local dashboard in your default browser. Closing the tab leaves the daemon running. Use `aw-limiter stop` to stop it.
+
+Startup is off by default. On desktops supporting XDG Autostart, use the launcher's context menu or run `aw-limiter-launch --enable-autostart`. This creates a per-user entry that starts only the daemon on your next login. Use `aw-limiter-launch --disable-autostart` to remove it. Disable it before removing a system package.
+
+Choose one startup method. For standalone i3 sessions without an XDG autostart manager, add `exec --no-startup-id ~/.local/bin/aw-limiter daemon` to your i3 config (use `/usr/bin/aw-limiter` for Arch packages), or use the systemd instructions below.
+
 ### Optional systemd startup
 
 The script installs but does not enable or start the systemd unit. This avoids

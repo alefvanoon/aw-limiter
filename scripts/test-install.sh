@@ -30,6 +30,7 @@ STUB
 chmod +x "$test_root/fakebin/cargo" "$test_root/fakebin/systemctl"
 
 export HOME="$test_root/home"
+export XDG_DATA_HOME="$test_root/data directory"
 export XDG_CONFIG_HOME="$test_root/config"
 export XDG_RUNTIME_DIR="$test_root/runtime"
 export XDG_STATE_HOME="$test_root/state"
@@ -37,6 +38,7 @@ export CARGO="$test_root/fakebin/cargo"
 export CARGO_TARGET_DIR="$test_root/custom-target"
 export CARGO_LOG="$test_root/cargo.log"
 export SYSTEMCTL_LOG="$test_root/systemctl.log"
+ln -s /bin/true "$test_root/fakebin/notify-send"
 export PATH="$test_root/fakebin:$PATH"
 
 if "$installer" invalid-extension-id >"$test_root/invalid.out" 2>&1; then
@@ -76,6 +78,18 @@ host_manifest="$XDG_CONFIG_HOME/BraveSoftware/Brave-Browser/NativeMessagingHosts
 test -x "$bin_dir/aw-limiter"
 test -x "$bin_dir/aw-limiter-native-host"
 test -f "$service"
+desktop="$XDG_DATA_HOME/applications/aw-limiter.desktop"
+icon="$XDG_DATA_HOME/icons/hicolor/scalable/apps/aw-limiter.svg"
+test -s "$icon"
+grep -Fx "Exec=\"$bin_dir/aw-limiter-launch\"" "$desktop"
+if command -v desktop-file-validate >/dev/null; then desktop-file-validate "$desktop"; fi
+autostart="$XDG_CONFIG_HOME/autostart/aw-limiter.desktop"
+test ! -e "$autostart"
+"$bin_dir/aw-limiter-launch" --enable-autostart
+grep -Fx "Exec=\"$bin_dir/aw-limiter\" daemon" "$autostart"
+"$bin_dir/aw-limiter-launch" --disable-autostart
+test ! -e "$autostart"
+"$bin_dir/aw-limiter-launch" --enable-autostart
 cmp -s "$repo_root/integrations/systemd/aw-limiter.service" "$service"
 test -f "$host_manifest"
 grep -q 'chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$host_manifest"
@@ -103,19 +117,35 @@ foreign_manifest="$foreign_host_dir/org.aw_limiter.json"
 printf '{ "name": "org.some_other_tool" }\n' > "$foreign_manifest"
 printf 'retain user policy\n' > "$XDG_CONFIG_HOME/aw-limiter/dashboard-policy.json"
 
+# Exercise an already running daemon without opening the real browser.
+cat > "$test_root/fakebin/xdg-open" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$1"
+STUB
+chmod +x "$test_root/fakebin/xdg-open"
 mv "$bin_dir/aw-limiter" "$test_root/installed-aw-limiter"
 cat > "$bin_dir/aw-limiter" <<'STUB'
 #!/bin/sh
+if [ "$1" = dashboard ]; then
+    echo 'aw-limiter dashboard: http://127.0.0.1:49152/'
+    exit
+fi
 printf '%s\n' "$*" >> "$CLI_LOG"
 STUB
 chmod +x "$bin_dir/aw-limiter"
 export CLI_LOG="$test_root/cli.log"
 
+test "$("$bin_dir/aw-limiter-launch")" = http://127.0.0.1:49152/
+test ! -e "$CLI_LOG"
 "$repo_root/scripts/uninstall.sh"
 
 test ! -e "$bin_dir/aw-limiter"
 test ! -e "$bin_dir/aw-limiter-native-host"
 test ! -e "$service"
+test ! -e "$desktop"
+test ! -e "$icon"
+test ! -e "$autostart"
+test ! -e "$bin_dir/aw-limiter-launch"
 test ! -e "$host_manifest"
 test -f "$foreign_manifest"
 test -f "$XDG_CONFIG_HOME/aw-limiter/dashboard-policy.json"
