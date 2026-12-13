@@ -4,7 +4,7 @@ set -eu
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 cd "$repo_root"
 
-for executable in dbus-run-session cargo; do
+for executable in dbus-run-session; do
     if ! command -v "$executable" >/dev/null 2>&1; then
         printf 'missing Hyprland runtime test dependency: %s\n' "$executable" >&2
         exit 2
@@ -27,7 +27,9 @@ if [ -z "$wayland_test_client" ] || [ ! -x "$wayland_test_client" ]; then
 fi
 
 # Leave room for Hyprland's commit/timestamp signature in sockaddr_un.
-: "${AQ_DRM_DEVICES:?Select a dedicated virtual DRM device for the isolated Hyprland test}"
+if [ -z "${AW_LIMITER_TEST_BINARY:-}" ]; then
+    : "${AQ_DRM_DEVICES:?Select a dedicated virtual DRM device for the isolated Hyprland test}"
+fi
 test_dir=$(mktemp -d /tmp/aw.XXXXXXXX)
 runtime_dir="$test_dir"
 mkdir -p "$runtime_dir" "$test_dir/home" "$test_dir/config" "$test_dir/state" "$test_dir/cache"
@@ -134,4 +136,8 @@ export HOME="$test_dir/home"
 export XDG_CONFIG_HOME="$test_dir/config"
 export XDG_STATE_HOME="$test_dir/state"
 
+if [ -n "${AW_LIMITER_TEST_BINARY:-}" ]; then
+    "$AW_LIMITER_TEST_BINARY" --nocapture
+    exit 0
+fi
 cargo test --locked --all-features --test hyprland_runtime -- --nocapture

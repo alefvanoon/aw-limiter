@@ -188,62 +188,18 @@ jobs:
             substituters = https://hyprland.cachix.org https://cache.nixos.org/
             trusted-public-keys = hyprland.cachix.org-1:a7pgxzMz7+chwVL3/pzj6jIBMioiJM7ypFP8PwtkuGc= cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=
 
-      - name: Install the native Wayland test client
+      - name: Build native Wayland integration test
         run: |
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends dbus weston seatd
+          sudo apt-get install --yes --no-install-recommends weston
+          rustup toolchain install stable --profile minimal
+          cargo +stable test --locked --all-features --test hyprland_runtime --no-run --message-format=json |
+            jq -er 'select(.target.name == "hyprland_runtime" and .executable != null) | .executable' > "$RUNNER_TEMP/test-path"
+          cp "$(cat "$RUNNER_TEMP/test-path")" "$RUNNER_TEMP/hyprland-test"
+          sudo setfacl -m u:runner:rw /dev/kvm
 
-      - name: Provide a virtual DRM display for Hyprland
-        run: |
-          if ! modinfo vkms >/dev/null 2>&1; then
-            sudo apt-get install --yes --no-install-recommends "linux-modules-extra-$(uname -r)"
-          fi
-          sudo modprobe vkms
-          sudo udevadm settle
-          ls -l /sys/class/drm /dev/dri
-          card=
-          for candidate in /sys/class/drm/card[0-9]*; do
-            if [[ -c "/dev/dri/${candidate##*/}" && "$(readlink -f "$candidate/device")" == *vkms* ]]; then
-              card=$candidate
-              break
-            fi
-          done
-          if [[ -z "$card" ]]; then
-            echo "::error::No VKMS card available on $(uname -r)"
-            exit 1
-          fi
-          test -c "/dev/dri/${card##*/}"
-          echo "AQ_DRM_DEVICES=/dev/dri/${card##*/}" >> "$GITHUB_ENV"
-          if systemctl is-active --quiet seatd.service; then sudo systemctl stop seatd.service; fi
-          seatd_path=$(command -v seatd)
-          sudo systemd-run --unit=aw-test-seatd --setenv=SEATD_VTBOUND=0 "$seatd_path" -g "$(id -gn)"
-          echo "SEATD_SOCK=/run/seatd.sock" >> "$GITHUB_ENV"
-
-      - name: Install Rust toolchain
-        run: rustup toolchain install stable --profile minimal
-
-      - name: Fetch pinned Hyprland and matching Mesa drivers
-        env:
-          HYPR_FLAKE: github:hyprwm/Hyprland/11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947
-        run: |
-          nix build "$HYPR_FLAKE#hyprland" --out-link "$RUNNER_TEMP/hyprland" --print-build-logs
-          # Ubuntu lacks the NixOS driver link expected by the pinned libgbm.
-          nix build --impure --expr '
-            let hypr = builtins.getFlake (builtins.getEnv "HYPR_FLAKE");
-            in hypr.inputs.nixpkgs.legacyPackages.x86_64-linux.mesa.drivers
-          ' --out-link "$RUNNER_TEMP/mesa"
-          test -f "$RUNNER_TEMP/mesa/lib/gbm/dri_gbm.so"
-          sudo ln -sT "$(readlink -f "$RUNNER_TEMP/mesa")" /run/opengl-driver
-
-      - name: Exercise Hyprland IPC with a native Wayland window
-        env:
-          HYPRLAND_BINARY: ${{ runner.temp }}/hyprland/bin/Hyprland
-          LIBSEAT_BACKEND: seatd
-          LIBGL_ALWAYS_SOFTWARE: "1"
-          AW_LIMITER_WAYLAND_TEST_CLIENT: /usr/bin/weston-simple-shm
-        run: |
-          test -S "$SEATD_SOCK"
-          sh scripts/test-hyprland-runtime.sh
+      - name: Exercise Hyprland with a virtual GPU and native Wayland client
+        run: nix build --impure --file scripts/hyprland-vm.nix --no-link --print-build-logs
 
   package:
     name: Package and test Linux (${{ matrix.arch }})
