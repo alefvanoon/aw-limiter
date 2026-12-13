@@ -200,10 +200,21 @@ jobs:
           fi
           sudo modprobe vkms
           sudo udevadm settle
-          card=$(find /sys/devices/platform/vkms* -name 'card[0-9]*' -type d | grep -E '/drm/card[0-9]+$' | head -n1)
+          ls -l /sys/class/drm /dev/dri
+          card=
+          for candidate in /sys/class/drm/card[0-9]*; do
+            if [[ -c "/dev/dri/${candidate##*/}" && "$(readlink -f "$candidate/device")" == *vkms* ]]; then
+              card=$candidate
+              break
+            fi
+          done
+          if [[ -z "$card" ]]; then
+            echo "::error::No VKMS card available on $(uname -r)"
+            exit 1
+          fi
           test -c "/dev/dri/${card##*/}"
           echo "AQ_DRM_DEVICES=/dev/dri/${card##*/}" >> "$GITHUB_ENV"
-          sudo systemctl stop seatd.service
+          if systemctl is-active --quiet seatd.service; then sudo systemctl stop seatd.service; fi
           sudo systemd-run --unit=aw-test-seatd --setenv=SEATD_VTBOUND=0 /usr/bin/seatd -g "$(id -gn)"
           echo "SEATD_SOCK=/run/seatd.sock" >> "$GITHUB_ENV"
 
@@ -223,118 +234,102 @@ jobs:
           test -S "$SEATD_SOCK"
           sh scripts/test-hyprland-runtime.sh
 
-  release:
-    name: Publish tagged Linux release
-    if: startsWith(github.ref, 'refs/tags/v')
+  package:
+    name: Package and test Linux (${{ matrix.arch }})
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
     needs: [rust, web, dependencies, x11-runtime, i3-runtime, sway-runtime, hyprland-runtime]
-    runs-on: ubuntu-22.04
+    strategy:
+      matrix:
+        include:
+          - {arch: x86_64, runner: ubuntu-22.04}
+          - {arch: aarch64, runner: ubuntu-22.04-arm}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
-    permissions:
-      contents: write
     env:
       TAG_NAME: ${{ github.ref_name }}
-      RUST_RELEASE_TOOLCHAIN: "1.100.1"
+      RUSTUP_TOOLCHAIN: "1.100.0"
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Rust toolchain
-        run: rustup toolchain install "$RUST_RELEASE_TOOLCHAIN" --profile minimal
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
 
       - name: Check tag matches Cargo version
         run: |
-          version="$(cargo +"$RUST_RELEASE_TOOLCHAIN" metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "aw-limiter") | .version')"
-          test "v${version}" = "$TAG_NAME"
+          version="$(cargo +"$RUSTUP_TOOLCHAIN" metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "aw-limiter") | .version')"
+          if [[ "$GITHUB_REF" != refs/tags/* ]]; then
+            echo "TAG_NAME=v$version" >> "$GITHUB_ENV"
+          else
+            test "v${version}" = "$TAG_NAME"
+          fi
           python3 scripts/check-release-changelog.py "$version" CHANGELOG.md
 
       - name: Build release binaries
-        run: cargo +"$RUST_RELEASE_TOOLCHAIN" build --locked --release --all-features --bins
+        run: cargo +"$RUSTUP_TOOLCHAIN" build --locked --release --all-features --bins
 
       - name: Install license tools and generate third-party reports
         run: |
-          cargo +"$RUST_RELEASE_TOOLCHAIN" install --locked --version 0.20.2 cargo-deny
-          cargo +"$RUST_RELEASE_TOOLCHAIN" install --locked --version 0.9.3 --features cli cargo-about
-          cargo +"$RUST_RELEASE_TOOLCHAIN" deny --locked --all-features list --format tsv > THIRD_PARTY_LICENSES.tsv
-          cargo +"$RUST_RELEASE_TOOLCHAIN" about generate --locked --all-features --fail --config about.toml \
+          cargo +"$RUSTUP_TOOLCHAIN" install --locked --version 0.20.2 cargo-deny
+          cargo +"$RUSTUP_TOOLCHAIN" install --locked --version 0.9.3 --features cli cargo-about
+          cargo +"$RUSTUP_TOOLCHAIN" deny --locked --all-features list --format tsv > THIRD_PARTY_LICENSES.tsv
+          cargo +"$RUSTUP_TOOLCHAIN" about generate --locked --all-features --fail --config about.toml \
             --output-file THIRD_PARTY_NOTICES.html about.hbs
 
-      - name: Package Linux assets and checksums
-        run: |
-          package="aw-limiter-${TAG_NAME}-x86_64-unknown-linux-gnu"
-          mkdir -p "dist/${package}/bin" "dist/${package}/extensions/brave" "dist/${package}/extensions/kwin/contents/code" "dist/${package}/docs" "dist/${package}/integrations/systemd" "dist/${package}/scripts"
-          install -m 755 target/release/aw-limiter "dist/${package}/bin/aw-limiter"
-          install -m 755 target/release/aw-limiter-native-host "dist/${package}/bin/aw-limiter-native-host"
-          {
-            printf 'version=%s\n' "${TAG_NAME#v}"
-            printf 'source_revision=%s\n' "$GITHUB_SHA"
-            printf 'target=%s\n' "x86_64-unknown-linux-gnu"
-            printf 'rustc=%s\n' "$(rustc +"$RUST_RELEASE_TOOLCHAIN" --version)"
-            printf 'cargo=%s\n' "$(cargo +"$RUST_RELEASE_TOOLCHAIN" --version)"
-          } > "dist/${package}/BUILD_INFO.txt"
-          cp README.md CHANGELOG.md LICENSE ARCHITECTURE.md SECURITY.md RELEASING.md CONTRIBUTING.md "dist/${package}/"
-          install -m 644 THIRD_PARTY_LICENSES.tsv "dist/${package}/THIRD_PARTY_LICENSES.tsv"
-          install -m 644 THIRD_PARTY_NOTICES.html "dist/${package}/THIRD_PARTY_NOTICES.html"
-          cp docs/install.md docs/privacy.md docs/manual-test-matrix.md docs/dependencies.md "dist/${package}/docs/"
-          install -m 644 extensions/brave/manifest.json extensions/brave/service-worker.js extensions/brave/content-script.js extensions/brave/blocked.html extensions/brave/blocked.css extensions/brave/blocked.js "dist/${package}/extensions/brave/"
-          install -m 644 extensions/kwin/metadata.json "dist/${package}/extensions/kwin/"
-          install -m 644 extensions/kwin/contents/code/main.js "dist/${package}/extensions/kwin/contents/code/"
-          cp integrations/systemd/aw-limiter.service "dist/${package}/integrations/systemd/"
-          install -m 755 scripts/uninstall.sh "dist/${package}/scripts/uninstall.sh"
-          tar -C dist -czf "dist/${package}.tar.gz" "${package}"
-          (cd dist && sha256sum "${package}.tar.gz" > SHA256SUMS)
 
-      - name: Verify Linux release archive
+      - name: Verify native architecture and test packaged installation
         run: |
-          package="aw-limiter-${TAG_NAME}-x86_64-unknown-linux-gnu"
-          (
-            cd dist
-            sha256sum -c SHA256SUMS
-            tar -tzf "${package}.tar.gz" > contents.txt
-            for path in \
-              bin/aw-limiter \
-              bin/aw-limiter-native-host \
-              extensions/brave/manifest.json \
-              extensions/brave/service-worker.js \
-              extensions/brave/content-script.js \
-              extensions/brave/blocked.html \
-              extensions/brave/blocked.css \
-              extensions/brave/blocked.js \
-              extensions/kwin/metadata.json \
-              extensions/kwin/contents/code/main.js \
-              docs/install.md \
-              docs/privacy.md \
-              docs/dependencies.md \
-              docs/manual-test-matrix.md \
-              integrations/systemd/aw-limiter.service \
-              scripts/uninstall.sh \
-              README.md LICENSE ARCHITECTURE.md SECURITY.md RELEASING.md CONTRIBUTING.md BUILD_INFO.txt THIRD_PARTY_LICENSES.tsv THIRD_PARTY_NOTICES.html
-            do
-              grep -qx "${package}/${path}" contents.txt
-            done
-            test -s "${package}/THIRD_PARTY_LICENSES.tsv"
-            test -s "${package}/THIRD_PARTY_NOTICES.html"
-            grep -q 'Permission is hereby granted, free of charge' "${package}/THIRD_PARTY_NOTICES.html"
-            grep -q 'TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION' "${package}/THIRD_PARTY_NOTICES.html"
-            if grep -qE "^${package}/extensions/.*\.test\.mjs$" contents.txt; then
-              echo "Development test files must not be included in the release archive" >&2
-              exit 1
-            fi
-            for binary in ../target/release/aw-limiter ../target/release/aw-limiter-native-host; do
-              readelf -h "$binary" | grep -Eq 'Class:[[:space:]]+ELF64'
-              readelf -h "$binary" | grep -Eq 'Machine:[[:space:]]+Advanced Micro Devices X86-64'
-              required_glibc="$(readelf --version-info "$binary" | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sort -Vu | tail -n 1)"
-              if [ -n "$required_glibc" ] && [ "$(printf '%s\n' GLIBC_2.35 "$required_glibc" | sort -Vu | tail -n 1)" != GLIBC_2.35 ]; then
-                echo "$binary requires $required_glibc; archive floor is glibc 2.35" >&2
-                exit 1
-              fi
-            done
-            if grep -q "^${package}/extensions/gnome/" contents.txt; then
-              echo "Unverified GNOME prototype must not be included in the release archive" >&2
-              exit 1
-            fi
-          )
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          bash scripts/package-linux.sh
 
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: linux-${{ matrix.arch }}
+          if-no-files-found: error
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/*.kwinscript
+
+  release:
+    name: Attest and publish tagged Linux release
+    needs: package
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      TAG_NAME: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: linux-*
+          merge-multiple: true
+          path: dist
+      - name: Prepare release notes, Arch recipe and checksums
+        run: |
+          python3 scripts/check-release-changelog.py "${TAG_NAME#v}" CHANGELOG.md --notes > release-notes.md
+          python3 scripts/arch-recipe.py "$TAG_NAME" > dist/PKGBUILD
+          bash -n dist/PKGBUILD
+          cd dist
+          test -s "aw-limiter-brave-$TAG_NAME.zip"
+          test -s "aw-limiter-kwin-$TAG_NAME.kwinscript"
+          sha256sum *.tar.gz *.zip *.kwinscript PKGBUILD > SHA256SUMS
+          sha256sum --check SHA256SUMS
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: 'dist/*'
+          create-storage-record: false
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$TAG_NAME" dist/*.tar.gz dist/SHA256SUMS --verify-tag --generate-notes --repo "$GITHUB_REPOSITORY"
+        run: |
+          flags=()
+          if [[ "$TAG_NAME" == *-* ]]; then flags+=(--prerelease --latest=false); fi
+          gh release create "$TAG_NAME" dist/* --verify-tag --title "aw-limiter $TAG_NAME" \
+            --notes-file release-notes.md "${flags[@]}" --repo "$GITHUB_REPOSITORY"

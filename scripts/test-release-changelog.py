@@ -16,6 +16,12 @@ SPEC.loader.exec_module(CHECKER)
 
 
 class ReleaseChangelogTests(unittest.TestCase):
+    def test_notes_only_include_current_release_summary(self) -> None:
+        text = "## [Unreleased]\n## [0.1.0-rc.1] - 2026-12-13\nSummary\n### Added\n- Detail\n"
+        self.assertEqual(CHECKER.notes("0.1.0-rc.1", text), "Summary")
+        with self.assertRaisesRegex(ValueError, "summary"):
+            CHECKER.notes("0.1.0-rc.1", text.replace("Summary", ""))
+
     def test_accepts_a_dated_release_with_an_empty_unreleased_section(self) -> None:
         CHECKER.validate(
             "1.2.3",

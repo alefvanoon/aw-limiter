@@ -16,41 +16,53 @@ The script honors `CARGO` and `CARGO_TARGET_DIR`, and installs binaries from the
 `~/.local/bin`. An absolute `XDG_CONFIG_HOME` selects the systemd unit
 directory; an unset or relative value falls back to `~/.config`.
 
-## Install a prebuilt x86_64 release
+## Install a prebuilt Linux release
 
-Extract the Linux GNU archive from the GitHub release page, then install its
-binaries and optional user service:
+Download the archive for your CPU and `SHA256SUMS` from the
+[release page](https://github.com/alefvanoon/aw-limiter/releases).
+The GNU/Linux builds target x86_64 and aarch64 with glibc 2.35 or later.
+Use an empty download directory and replace the version as needed.
 
 ```sh
-tar -xzf aw-limiter-vX.Y.Z-x86_64-unknown-linux-gnu.tar.gz
-cd aw-limiter-vX.Y.Z-x86_64-unknown-linux-gnu
-install -Dm755 bin/aw-limiter ~/.local/bin/aw-limiter
-install -Dm755 bin/aw-limiter-native-host ~/.local/bin/aw-limiter-native-host
-config_home=${XDG_CONFIG_HOME:-}
-case "$config_home" in
-  /*) ;;
-  *)
-    case "${HOME:-}" in
-      /*) config_home="$HOME/.config" ;;
-      *) printf '%s\n' 'Set an absolute XDG_CONFIG_HOME or HOME before installing.' >&2; exit 1 ;;
-    esac
-    ;;
-esac
-unit_dir="$config_home/systemd/user"
-install -Dm644 integrations/systemd/aw-limiter.service "$unit_dir/aw-limiter.service"
+version=v0.1.0
+package="aw-limiter-$version-$(uname -m)-unknown-linux-gnu"
+grep -F "  $package.tar.gz" SHA256SUMS | sha256sum --check - &&
+  tar -xzf "$package.tar.gz" &&
+  cd "$package" &&
+  ./install.sh
 ```
 
-The archive targets x86_64 GNU/Linux. Verify its checksum using the adjacent
-`SHA256SUMS` release asset before extracting. The service is installed but not
-enabled; follow the session environment steps below if you want to run it with
-systemd. The KWin bridge and Brave extension are included under `extensions/`.
-The unit allows up to two minutes for graceful shutdown so the daemon can
-restore windows it hid; ordinary shutdowns should finish much sooner.
-The archive includes `scripts/uninstall.sh`; `scripts/install.sh` is a
-source-checkout helper and is not included because prebuilt binaries are
-installed manually as shown above.
-The GNOME Shell prototype is source-only and is omitted from release archives
-until a specific Shell major has been runtime-tested and listed in its metadata.
+The installer copies both executables to `~/.local/bin` and the user service
+to the XDG configuration directory. Add `~/.local/bin` to PATH if needed.
+Rust and Node.js are unnecessary for this installation. Run
+`aw-limiter daemon` in your desktop session to start it manually.
+
+### Upgrades
+
+Stop the service with `systemctl --user stop aw-limiter.service` or use
+`aw-limiter stop` for a foreground daemon. Verify and extract the new archive
+in a fresh directory, then run its installer again. Policy, timer state and
+browser registration are preserved. Run `systemctl --user daemon-reload`
+and restart the service or foreground daemon. Reload the updated browser
+extension from its existing directory to preserve the extension ID.
+
+### Optional integrations
+
+Keep the unpacked Brave directory in a permanent location before loading
+it. You can use `extensions/brave` or extract the standalone Brave ZIP.
+For Plasma, use `extensions/kwin` or install the separate `.kwinscript`
+through KWin Scripts. GNOME remains a source-only prototype.
+
+### Arch Linux
+
+Download the release PKGBUILD and checksum file into an empty directory.
+Verify the recipe with `grep '  PKGBUILD$' SHA256SUMS | sha256sum -c -`,
+review it and run `makepkg -si` as a regular user with base-devel installed.
+The recipe downloads and verifies the matching binary archive. Extensions
+are under `/usr/share/aw-limiter/extensions`. Use pacman to remove
+`aw-limiter-bin`. Avoid mixing this system install with a per-user install.
+
+### Optional systemd startup
 
 The script installs but does not enable or start the systemd unit. This avoids
 starting the daemon before the user service manager has the active desktop's

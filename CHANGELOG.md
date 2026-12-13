@@ -4,13 +4,21 @@ All notable changes to aw-limiter are documented here. This project follows [Kee
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-13
+
+Start a Pomodoro or an open-ended Focus session in the local dashboard. Choose distracting apps and Brave sites, or use ActivityWatch to enforce independent daily limits. The daemon keeps working when the dashboard closes.
+
+Download the Linux archive for your CPU, verify it against `SHA256SUMS`, extract it and run `./install.sh`. Start `aw-limiter daemon` from your desktop session. Brave and KWin integrations are optional and also available separately.
+
+i3 has live desktop coverage. KDE and Hyprland still need interactive testing, and GNOME remains a source-only prototype. See the installation guide for browser setup and limitations.
+
 ### Added
 
-- Generic X11 window discovery and events through EWMH, with ICCCM minimize, restore, and graceful-close requests when the window manager and client support them. An Openbox/Xvfb runtime test now covers discovery, events, minimize, and restore; its CI runtime result has not been verified here, and manual XFCE/Cinnamon/MATE checks remain pending.
+- Generic X11 window discovery and events through EWMH, with ICCCM minimize, restore, and graceful-close requests when the window manager and client support them. An Openbox/Xvfb runtime test now covers discovery, events, minimize, and restore; manual XFCE/Cinnamon/MATE checks remain pending.
 - X11 ownership markers and Hyprland per-instance recovery receipts restore only windows that can still be matched to an aw-limiter restriction after a daemon crash.
 - Hyprland socket IPC, KWin script/session-D-Bus, and GNOME Shell/session-D-Bus adapters with bounded events, session-scoped identifiers, and reversible window operations. Runtime verification remains pending for these desktops.
 - CI gates for the declared Rust floor, stable Clippy/format checks, dashboard and Brave tests, Openbox/Xvfb, i3/Xvfb, headless Sway/XWayland and Hyprland/native-Wayland runtime checks, daemon recovery from corrupt timer state, and per-user install and removal scripts.
-- JavaScript test files now run in separate, time-bounded Node processes with the native runner's force-exit option for clean exits when fixtures leave open handles.
+- JavaScript test files now run in separate, time-bounded Node processes.
 - Timer and daily-budget date tests run in UTC, a DST-observing zone, and an extreme UTC offset.
 - Brave native-messaging and extension lifecycle regression coverage.
 - Brave now covers matching pages that were already open when a website rule starts, preserving the loaded page and its unsaved state.

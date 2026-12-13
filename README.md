@@ -53,9 +53,14 @@ The timer, application selection, daily limits, and website selection live in aw
 
 ## Install
 
+Download the [Linux release](https://github.com/alefvanoon/aw-limiter/releases)
+for x86_64 or aarch64, [verify and extract the archive](docs/install.md#install-a-prebuilt-linux-release),
+then run `./install.sh`. Start `aw-limiter daemon` in your desktop session.
+The release also provides a PKGBUILD for Arch Linux.
+
 ### Dependencies
 
-- Linux and Rust 1.89 or newer, with Cargo.
+- Linux. Source builds require Rust 1.89 or newer with Cargo.
 - Node.js 22.13 or newer to run dashboard, Brave, and KWin bridge tests.
 - i3/Sway, Hyprland, generic EWMH X11, or KDE Plasma with the KWin bridge for window discovery and enforcement. The GNOME Shell bridge is a source prototype and is not included in release archives; GNOME Wayland remains unsupported until a Shell major is runtime-verified and listed in its extension metadata.
 - ActivityWatch for application daily limits and site usage limits.
@@ -263,7 +268,7 @@ The headless X11 runtime test requires Xvfb, Openbox, and `x11-utils`; the i3 ru
 
 ## Releases
 
-Tagged `vX.Y.Z` releases are built only after the Rust, browser/bridge, dependency, headless i3, Sway/XWayland, Hyprland/native-Wayland, and Openbox/X11 CI jobs pass. The release workflow checks that the tag matches `Cargo.toml`, then publishes an `x86_64-unknown-linux-gnu` archive and SHA-256 checksum. Source builds remain available for other architectures. Review [`RELEASING.md`](RELEASING.md) and the [manual desktop matrix](docs/manual-test-matrix.md) before tagging; a green build does not replace runtime verification in each advertised desktop session.
+Tagged `vX.Y.Z` releases are built only after the Rust, browser/bridge, dependency, headless i3, Sway/XWayland, Hyprland/native-Wayland, and Openbox/X11 CI jobs pass. The release workflow checks that the tag matches `Cargo.toml`, then publishes x86_64 and aarch64 GNU/Linux archives, Brave and KWin bundles, an Arch recipe, SHA-256 checksums and signed build attestations. Source builds remain available for other architectures. Review [`RELEASING.md`](RELEASING.md) and the [manual desktop matrix](docs/manual-test-matrix.md) before tagging; a green build does not replace runtime verification in each advertised desktop session.
 
 Rust dependency security and license checks run in CI. Release archives include a generated [third-party dependency inventory and license texts](docs/dependencies.md).
 

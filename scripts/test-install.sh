@@ -2,6 +2,14 @@
 set -eu
 
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
+if [ "$#" -eq 1 ]; then
+    repo_root=$1
+    installer=$repo_root/install.sh
+    binaries=$repo_root/bin
+else
+    installer=$repo_root/scripts/install.sh
+    binaries=$repo_root/target/release
+fi
 test_root=$(mktemp -d /tmp/aw-limiter-install-test.XXXXXX)
 trap 'rm -rf -- "$test_root"' EXIT
 
@@ -9,8 +17,8 @@ mkdir -p "$test_root/home" "$test_root/config/aw-limiter" "$test_root/fakebin"
 mkdir -p "$test_root/custom-target/release"
 mkdir -p "$test_root/runtime" "$test_root/state"
 chmod 0700 "$test_root/runtime"
-install -m 0755 "$repo_root/target/release/aw-limiter" "$test_root/custom-target/release/aw-limiter"
-install -m 0755 "$repo_root/target/release/aw-limiter-native-host" "$test_root/custom-target/release/aw-limiter-native-host"
+install -m 0755 "$binaries/aw-limiter" "$test_root/custom-target/release/aw-limiter"
+install -m 0755 "$binaries/aw-limiter-native-host" "$test_root/custom-target/release/aw-limiter-native-host"
 cat > "$test_root/fakebin/cargo" <<'STUB'
 #!/bin/sh
 printf '%s\n' called >> "$CARGO_LOG"
@@ -31,7 +39,7 @@ export CARGO_LOG="$test_root/cargo.log"
 export SYSTEMCTL_LOG="$test_root/systemctl.log"
 export PATH="$test_root/fakebin:$PATH"
 
-if "$repo_root/scripts/install.sh" invalid-extension-id >"$test_root/invalid.out" 2>&1; then
+if "$installer" invalid-extension-id >"$test_root/invalid.out" 2>&1; then
     printf 'installer accepted an invalid Brave extension ID\n' >&2
     exit 1
 fi
@@ -40,7 +48,7 @@ if [ -e "$CARGO_LOG" ]; then
     exit 1
 fi
 
-if HOME=relative-home "$repo_root/scripts/install.sh" >"$test_root/relative-home-install.out" 2>&1; then
+if HOME=relative-home "$installer" >"$test_root/relative-home-install.out" 2>&1; then
     printf 'installer accepted a relative HOME path\n' >&2
     exit 1
 fi
@@ -60,7 +68,7 @@ if [ -e "$SYSTEMCTL_LOG" ]; then
     exit 1
 fi
 
-"$repo_root/scripts/install.sh" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+"$installer" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 
 bin_dir="$HOME/.local/bin"
 service="$XDG_CONFIG_HOME/systemd/user/aw-limiter.service"
@@ -71,7 +79,22 @@ test -f "$service"
 cmp -s "$repo_root/integrations/systemd/aw-limiter.service" "$service"
 test -f "$host_manifest"
 grep -q 'chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$host_manifest"
-test "$(wc -l < "$CARGO_LOG")" -eq 1
+if [ "$#" -eq 1 ]; then
+    test ! -e "$CARGO_LOG"
+    printf 'retain policy' > "$XDG_CONFIG_HOME/aw-limiter/dashboard-policy.json"
+    mv "$bin_dir/aw-limiter" "$test_root/previous-cli"
+    mv "$bin_dir/aw-limiter-native-host" "$test_root/previous-host"
+    printf 'old version' > "$bin_dir/aw-limiter"
+    printf 'old host' > "$bin_dir/aw-limiter-native-host"
+    "$installer"
+    cmp "$binaries/aw-limiter" "$bin_dir/aw-limiter"
+    cmp "$binaries/aw-limiter-native-host" "$bin_dir/aw-limiter-native-host"
+    grep -qx 'retain policy' "$XDG_CONFIG_HOME/aw-limiter/dashboard-policy.json"
+    test -f "$host_manifest"
+    test ! -e "$CARGO_LOG"
+else
+    test "$(wc -l < "$CARGO_LOG")" -eq 1
+fi
 test ! -e "$SYSTEMCTL_LOG"
 
 foreign_host_dir="$XDG_CONFIG_HOME/BraveSoftware/Brave-Browser-Dev/NativeMessagingHosts"
