@@ -12,7 +12,7 @@ Thanks for helping improve aw-limiter. Keep changes focused, preserve user data,
 - Xvfb, Openbox, and `x11-utils` to run the generic X11 integration test.
 - Xvfb and i3 to run the i3 scratchpad integration test.
 - Sway, XWayland, and a headless-capable wlroots build to run the Sway IPC integration test.
-- A Hyprland binary, `weston-simple-shm`, and `dbus-run-session` to run the native Wayland integration test. CI fetches the pinned compositor from its public Nix cache.
+- A Hyprland binary, `weston-simple-shm`, and `dbus-run-session` to run the native Wayland integration test. Use a dedicated virtual DRM device. CI runs this test in a NixOS VM with a VirtIO GPU.
 
 Build and run the automated checks from the repository root:
 
@@ -26,6 +26,13 @@ cargo build --locked --release --all-features --bins
 cargo deny --locked --all-features check
 sh scripts/test-web.sh
 sh scripts/test-install.sh
+```
+
+### Desktop runtime checks
+
+Run the checks for the desktops you changed. The Sway script exercises an XWayland client. Verify native Wayland metadata separately. For Hyprland, replace `cardN` with a dedicated virtual DRM device available to your seat and set the compositor and client paths before running the last command.
+
+```bash
 sh scripts/test-x11-runtime.sh
 sh scripts/test-i3-runtime.sh
 sh scripts/test-sway-runtime.sh
