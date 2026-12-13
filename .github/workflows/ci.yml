@@ -222,8 +222,18 @@ jobs:
       - name: Install Rust toolchain
         run: rustup toolchain install stable --profile minimal
 
-      - name: Fetch pinned Hyprland binary
-        run: nix build github:hyprwm/Hyprland/11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947#hyprland --out-link "$RUNNER_TEMP/hyprland" --print-build-logs
+      - name: Fetch pinned Hyprland and matching Mesa drivers
+        env:
+          HYPR_FLAKE: github:hyprwm/Hyprland/11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947
+        run: |
+          nix build "$HYPR_FLAKE#hyprland" --out-link "$RUNNER_TEMP/hyprland" --print-build-logs
+          # Ubuntu lacks the NixOS driver link expected by the pinned libgbm.
+          nix build --impure --expr '
+            let hypr = builtins.getFlake (builtins.getEnv "HYPR_FLAKE");
+            in hypr.inputs.nixpkgs.legacyPackages.x86_64-linux.mesa.drivers
+          ' --out-link "$RUNNER_TEMP/mesa"
+          test -f "$RUNNER_TEMP/mesa/lib/gbm/dri_gbm.so"
+          sudo ln -sT "$(readlink -f "$RUNNER_TEMP/mesa")" /run/opengl-driver
 
       - name: Exercise Hyprland IPC with a native Wayland window
         env:
