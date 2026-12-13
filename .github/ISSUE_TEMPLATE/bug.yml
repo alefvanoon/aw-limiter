@@ -1,0 +1,32 @@
+name: Bug report
+description: Report a reproducible problem with aw-limiter
+body:
+  - type: markdown
+    attributes:
+      value: Please remove private URLs, window titles, usernames and credentials from logs and screenshots.
+  - type: input
+    id: version
+    attributes:
+      label: Version and installation method
+      placeholder: v0.1.0, Linux archive
+    validations:
+      required: true
+  - type: input
+    id: desktop
+    attributes:
+      label: Distribution, desktop and display protocol
+      placeholder: Arch Linux, i3, X11
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include the expected result and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Relevant output from aw-limiter doctor
+      render: text

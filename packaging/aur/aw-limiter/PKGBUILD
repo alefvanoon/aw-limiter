@@ -1,0 +1,40 @@
+pkgname=aw-limiter
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Linux focus timer and application limiter with ActivityWatch integration'
+arch=('x86_64' 'aarch64')
+url='https://github.com/alefvanoon/aw-limiter'
+license=('MPL-2.0')
+depends=('glibc' 'gcc-libs' 'xdg-utils')
+optdepends=('libnotify: timer notifications')
+makedepends=('cargo')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz"
+        aw-limiter-launch aw-limiter.desktop aw-limiter.svg)
+sha256sums=(458ec4f8dda44b7620949490de2ef4aab1f0d7f49b010f81f78183b47b0d5879
+            b73417b3c501b11bc0809d4bc57f3350d5f1ee391f14b64fb870c296af429dda
+            0e6a251a03e9af13386bd027a5badb5b08fbb2cda1017c761886eb09110b0ce4
+            4e99ebe502d9f840d2ab9ce8cf648db4584e386a28c31f7cf4f2bb240db62bac)
+
+prepare() {
+    cd "$pkgname-$pkgver"
+    cargo fetch --locked --target "$CARCH-unknown-linux-gnu"
+}
+
+build() {
+    cd "$pkgname-$pkgver"
+    cargo build --release --frozen --all-features --bins
+}
+
+package() {
+    cd "$pkgname-$pkgver"
+    install -Dm755 -t "$pkgdir/usr/bin" "$srcdir/aw-limiter-launch"
+    install -Dm644 -t "$pkgdir/usr/share/applications" "$srcdir/aw-limiter.desktop"
+    install -Dm644 -t "$pkgdir/usr/share/icons/hicolor/scalable/apps" "$srcdir/aw-limiter.svg"
+    install -Dm755 -t "$pkgdir/usr/bin" target/release/aw-limiter{,-native-host}
+    install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE
+    install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname" README.md docs/*.md
+    install -d "$pkgdir/usr/share/aw-limiter/extensions" "$pkgdir/usr/lib/systemd/user"
+    cp -r extensions/{brave,kwin} "$pkgdir/usr/share/aw-limiter/extensions/"
+    find "$pkgdir/usr/share/aw-limiter/extensions" -name '*.test.mjs' -delete
+    sed 's@%h/.local/bin/@/usr/bin/@' integrations/systemd/aw-limiter.service > "$pkgdir/usr/lib/systemd/user/aw-limiter.service"
+}

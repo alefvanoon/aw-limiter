@@ -29,6 +29,10 @@ if [ -x "$limiter_cli" ]; then
     "$limiter_cli" stop >/dev/null 2>&1 || true
 fi
 
+data_home=${XDG_DATA_HOME:-}
+case "$data_home" in /*) ;; *) data_home="$home_dir/.local/share" ;; esac
+rm -f -- "$data_home/applications/aw-limiter.desktop" "$data_home/icons/hicolor/scalable/apps/aw-limiter.svg"
+rm -f -- "$config_home/autostart/aw-limiter.desktop" "$home_dir/.local/bin/aw-limiter-launch"
 rm -f -- "$config_home/systemd/user/aw-limiter.service"
 rm -f -- "$home_dir/.local/bin/aw-limiter" "$home_dir/.local/bin/aw-limiter-native-host"
 

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { clockText, focusStartConflict, restoredTimerView, timerRemaining, usageRows } from './dashboard.mjs';
+import { samePolicy, focusElapsed, clockText, focusStartConflict, restoredTimerView, timerRemaining, usageRows } from './dashboard.mjs';
 
 test('running timer follows its daemon deadline and clamps at zero', () => {
   const timer = { phase: 'running', deadline_ms: 10_000, remaining_ms: 9_000, duration_ms: 10_000 };
@@ -71,4 +71,16 @@ test('ActivityWatch application aliases map to selected profiles and limits', ()
     { key: 'firefox', name: 'Firefox', seconds: 900, limit: 1800 },
     { key: undefined, name: 'Unknown', seconds: 125, limit: null },
   ]);
+});
+
+test('elapsed time includes response latency only while running', () => {
+  const clock = {elapsed_ms: 5000, phase: 'running'};
+  assert.equal(focusElapsed(clock, 1000, 1700), 5700);
+  assert.equal(focusElapsed({...clock, phase: 'paused'}, 1000, 1700), 5000);
+});
+
+test('policy cache requires matching published revisions', () => {
+  assert.equal(samePolicy({policy_revision: 0}, {revision: 0}), true);
+  assert.equal(samePolicy({policy_revision: 1}, {revision: 0}), false);
+  assert.equal(samePolicy({}, {}), false);
 });

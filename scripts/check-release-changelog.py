@@ -49,14 +49,30 @@ def validate(version: str, contents: str) -> None:
         raise ValueError("move all pending entries out of [Unreleased] before tagging")
 
 
+def notes(version: str, contents: str) -> str:
+    validate(version, contents)
+    section = contents.split(f"## [{version}] - ", 1)[1].partition("\n")[2]
+    summary = section.split("\n## ", 1)[0].split("### ", 1)[0].strip()
+    if not summary:
+        raise ValueError("add a release summary before the first subsection")
+    return summary
+
+
 def main(arguments: list[str]) -> int:
+    emit_notes = arguments[-1:] == ["--notes"]
+    if emit_notes:
+        arguments = arguments[:-1]
     if len(arguments) != 2:
         print("usage: check-release-changelog.py VERSION CHANGELOG", file=sys.stderr)
         return 2
 
     version, changelog_path = arguments
     try:
-        validate(version, Path(changelog_path).read_text(encoding="utf-8"))
+        contents = Path(changelog_path).read_text(encoding="utf-8")
+        if emit_notes:
+            print(notes(version, contents))
+            return 0
+        validate(version, contents)
     except (OSError, ValueError) as error:
         print(f"release changelog check failed: {error}", file=sys.stderr)
         return 1
