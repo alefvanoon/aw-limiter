@@ -13,5 +13,5 @@ for test_file in \
   extensions/kwin/main.test.mjs
 do
   printf 'Running %s\n' "$test_file"
-  node --test --test-isolation=none --test-force-exit --test-timeout=30000 "$test_file"
+  node --test --test-timeout=30000 "$test_file"
 done

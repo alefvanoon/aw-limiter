@@ -5,7 +5,7 @@ usage() {
     cat <<'EOF'
 Usage: scripts/install.sh [BRAVE_EXTENSION_ID [CHANNEL]]
 
-Builds and installs aw-limiter to ~/.local/bin and installs its user systemd
+Installs aw-limiter to ~/.local/bin and installs its user systemd
 unit. If BRAVE_EXTENSION_ID is supplied, registers the native messaging host.
 CHANNEL is stable, beta, nightly, dev, or origin (default: stable).
 
@@ -65,27 +65,51 @@ case "$config_home" in
 esac
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
-repo_root=$(CDPATH= cd -- "$script_dir/.." && pwd -P)
-target_dir=${CARGO_TARGET_DIR:-"$repo_root/target"}
-case "$target_dir" in
-    /*) ;;
-    *) target_dir="$repo_root/$target_dir" ;;
-esac
-cargo_bin=${CARGO:-cargo}
+if [ -f "$script_dir/BUILD_INFO.txt" ]; then
+    repo_root=$script_dir
+    binaries=$repo_root/bin
+    grep -Fxq "target=$(uname -m)-unknown-linux-gnu" "$repo_root/BUILD_INFO.txt" || {
+        printf 'Download the Linux archive matching %s.\n' "$(uname -m)" >&2
+        exit 1
+    }
+    "$binaries/aw-limiter" --version
+else
+    repo_root=$(CDPATH= cd -- "$script_dir/.." && pwd -P)
+    target_dir=${CARGO_TARGET_DIR:-"$repo_root/target"}
+    case "$target_dir" in
+        /*) ;;
+        *) target_dir="$repo_root/$target_dir" ;;
+    esac
+    cargo_bin=${CARGO:-cargo}
 
-if ! command -v "$cargo_bin" >/dev/null 2>&1; then
-    printf 'cargo was not found; install Rust and Cargo first.\n' >&2
-    exit 1
+    if ! command -v "$cargo_bin" >/dev/null 2>&1; then
+        printf 'cargo was not found; install Rust and Cargo first.\n' >&2
+        exit 1
+    fi
+
+    (cd "$repo_root" && "$cargo_bin" build --locked --release --bins)
+
+    binaries=$target_dir/release
 fi
-
-(cd "$repo_root" && "$cargo_bin" build --locked --release --bins)
 
 bin_dir="$home_dir/.local/bin"
 service_dir="$config_home/systemd/user"
-install -d -m 0755 "$bin_dir" "$service_dir"
-install -m 0755 "$target_dir/release/aw-limiter" "$bin_dir/aw-limiter"
-install -m 0755 "$target_dir/release/aw-limiter-native-host" "$bin_dir/aw-limiter-native-host"
+mkdir -p "$bin_dir" "$service_dir"
+install -m 0755 "$binaries/aw-limiter" "$bin_dir/aw-limiter"
+install -m 0755 "$binaries/aw-limiter-native-host" "$bin_dir/aw-limiter-native-host"
 install -m 0644 "$repo_root/integrations/systemd/aw-limiter.service" "$service_dir/aw-limiter.service"
+
+desktop="$repo_root/integrations/desktop"
+data_home=${XDG_DATA_HOME:-}
+case "$data_home" in /*) ;; *) data_home="$home_dir/.local/share" ;; esac
+install -m 0755 "$desktop/aw-limiter-launch" "$bin_dir/aw-limiter-launch"
+install -Dm644 "$desktop/aw-limiter.svg" "$data_home/icons/hicolor/scalable/apps/aw-limiter.svg"
+mkdir -p "$data_home/applications"
+entry=$(mktemp "$data_home/applications/.aw-limiter.XXXXXX")
+trap 'rm -f -- "$entry"' EXIT
+"$bin_dir/aw-limiter-launch" --install-entry "$desktop/aw-limiter.desktop" > "$entry"
+chmod 0644 "$entry"
+mv -fT "$entry" "$data_home/applications/aw-limiter.desktop"
 
 if [ -n "$extension_id" ]; then
     "$bin_dir/aw-limiter" browser install "$extension_id" --channel "$channel"
@@ -95,7 +119,7 @@ else
 fi
 
 cat <<EOF
-Installed aw-limiter binaries and user service unit.
+Installed aw-limiter binaries, desktop launcher, icon and user service unit.
 
 The service has not been enabled. Start the daemon from your desktop session,
 or import the session environment and then enable the user service:

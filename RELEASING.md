@@ -8,26 +8,44 @@
 4. Run the checks in [CONTRIBUTING.md](CONTRIBUTING.md), including the install smoke test and browser tests.
 5. Commit the release preparation and confirm the CI workflow is green on the commit.
 
+## Rehearse the build
+
+Run the CI workflow manually on the prepared branch before tagging. A branch
+dispatch runs all checks and native Ubuntu 22.04 builds on x86_64 and arm64.
+Download the two Linux workflow artifacts for inspection. Each build checks
+the ELF architecture and glibc 2.35 floor, includes dependency licenses, and
+tests installation, replacement, Brave registration and removal in an isolated
+home from the extracted archive. The GNOME prototype stays source-only.
+Keep the first paragraphs of each dated changelog entry suitable for users.
+The notes generator stops at the first third-level heading.
+
 ## Publish a release
 
-Push a version tag matching the package version:
+Use the exact version from Cargo metadata, including any prerelease suffix.
+For example, after a successful rehearsal of the intended commit:
 
 ```sh
-git tag vX.Y.Z
-git push origin vX.Y.Z
+git tag -a v0.1.0 -m 'aw-limiter 0.1.0'
+git push origin refs/tags/v0.1.0
 ```
 
-The tag job builds with the Rust toolchain pinned in `.github/workflows/ci.yml`, separately from the floating stable and MSRV checks. CI reruns the Rust floor/stable checks, web/bridge checks, dependency advisory/license policy, generic X11 runtime tests under Openbox/Xvfb, i3 scratchpad and daemon-recovery tests under Xvfb, headless Sway/XWayland IPC and restoration, and a headless Hyprland/native-Wayland window test before creating the GitHub release. The Hyprland job pins the compositor revision and tests its real IPC against a native Wayland client; it uses Hyprland's test-only headless launch mode and does not verify rendering, input devices, or a full interactive desktop. The Sway job exercises the compositor's real IPC and XWayland path; it does not verify native Wayland application metadata. The workflow builds a Linux x86_64 GNU archive containing both binaries, `BUILD_INFO.txt` with the package version, source revision, target, rustc and Cargo versions, the KWin bridge, the Brave extension, project and installation documentation, the third-party Rust dependency inventory (`THIRD_PARTY_LICENSES.tsv`), the applicable dependency license texts and notices (`THIRD_PARTY_NOTICES.html`), and the user service unit. The GNOME Shell prototype remains in the source repository and is omitted until a Shell major has been runtime-tested and listed in its metadata. CI publishes the archive with generated release notes and a SHA-256 checksum.
+The tag push reruns the checks. The publishing job combines both native
+archives, the Brave ZIP and KWin package, generates the Arch PKGBUILD with
+both archive hashes, produces SHA256SUMS and attests every asset. Only this
+job can write releases. Versions with a hyphen such as `0.2.0-rc.1` are
+marked as prereleases and excluded from Latest. Manual runs never publish.
+If a job fails, inspect the logs before retrying. Do not move a public tag.
 
-The archive is not a universal Linux binary: it targets `x86_64-unknown-linux-gnu`, is built on Ubuntu 22.04, and CI rejects glibc symbol requirements above 2.35. Users on other architectures or libc implementations can build from source with the committed lockfile. Runtime support must follow the compatibility matrix; successful CI does not establish that a desktop backend works in a live session.
+## Verify the published assets
 
-## Verify the published asset
-
-Download the archive and `SHA256SUMS` from the release page, then verify it before extracting:
+In an empty directory with GitHub CLI installed:
 
 ```sh
+gh release download v0.1.0 --repo alefvanoon/aw-limiter
+gh attestation verify SHA256SUMS --repo alefvanoon/aw-limiter
 sha256sum --check SHA256SUMS
-tar -xzf aw-limiter-vX.Y.Z-x86_64-unknown-linux-gnu.tar.gz
 ```
 
-Follow the included README and [`docs/install.md`](docs/install.md) for user installation and desktop bridge setup.
+Follow [the installation guide](docs/install.md). Check the release notes,
+asset names and prerelease status on GitHub. Publishing the recipe on
+GitHub does not submit it to the Arch User Repository.

@@ -2,6 +2,8 @@ const HOST = 'org.aw_limiter';
 const RULE_ID_START = 10000;
 const RULE_ID_END = RULE_ID_START + 5000;
 const TAB_RECONCILE_CONCURRENCY = 16;
+const CLEANUP_ALARM = 'aw-limiter-cleanup';
+let cleanupPending = false;
 let port;
 let updates = Promise.resolve();
 let activeRules = [];
@@ -23,7 +25,7 @@ function errorText(error) {
 }
 
 function rulesFor(snapshot) {
-  if (!snapshot || snapshot.version !== 1 || !Array.isArray(snapshot.rules) || snapshot.rules.length > 5000) return [];
+  if (!snapshot || snapshot.version !== 1 || !Array.isArray(snapshot.rules) || snapshot.rules.length > 2500) return [];
   return snapshot.rules.flatMap((rule, index) => {
     const host = typeof rule.host === 'string' ? rule.host.toLowerCase() : '';
     if (!/^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/.test(host)) return [];
@@ -40,6 +42,7 @@ function rulesFor(snapshot) {
 }
 
 function matchesHost(hostname, host) {
+  hostname = hostname.replace(/\.$/, '');
   return hostname === host || hostname.endsWith(`.${host}`);
 }
 
@@ -112,16 +115,21 @@ function applyRules(connection, snapshot) {
       if (!Array.isArray(snapshot.rules) || rules.length !== snapshot.rules.length) {
         throw new Error('Invalid browser rules received from the daemon');
       }
-      await replaceRules(rules.map(({dnrRule}) => dnrRule));
+      // DNR separator ^ excludes dots. Cover absolute DNS names explicitly.
+      await replaceRules(rules.flatMap(({host, dnrRule}) => [
+        dnrRule,
+        {...dnrRule, id: dnrRule.id + 2500,
+          condition: {...dnrRule.condition, urlFilter: `||${host}.^`}},
+      ]));
+      cleanupPending = false;
+      chrome.alarms.clear(CLEANUP_ALARM);
     } catch (failure) {
       const applyError = errorText(failure);
       try {
         // updateSessionRules is atomic: a failed replacement leaves the old
         // aw-limiter rules active. Clear them so an unblock or changed policy
         // cannot leave stale restrictions in place indefinitely.
-        await replaceRules([]);
-        activeRules = [];
-        await reconcileOpenTabs([]);
+        await clearRestrictions();
         error = `Failed to apply website rules (${applyError}); cleared stale rules.`;
       } catch (cleanupFailure) {
         error = `Failed to apply website rules (${applyError}); failed to clear stale rules (${errorText(cleanupFailure)}).`;
@@ -139,14 +147,22 @@ function applyRules(connection, snapshot) {
   });
 }
 
+async function clearRestrictions() {
+  activeRules = [];
+  const results = await Promise.allSettled([replaceRules([]), reconcileOpenTabs([])]);
+  const failure = results.find(result => result.status === 'rejected');
+  cleanupPending = Boolean(failure);
+  if (failure) {
+    chrome.alarms.create(CLEANUP_ALARM, {delayInMinutes: 0.5});
+    throw failure.reason;
+  }
+  chrome.alarms.clear(CLEANUP_ALARM);
+}
+
 function onDisconnected(connection) {
   if (connection && connection !== port) return;
   if (connection === port) port = undefined;
-  enqueue(async () => {
-    await replaceRules([]);
-    activeRules = [];
-    await reconcileOpenTabs([]);
-  });
+  enqueue(clearRestrictions);
   const delay = reconnectDelayMinutes;
   reconnectDelayMinutes = Math.min(5, reconnectDelayMinutes * 2);
   chrome.alarms.create('aw-limiter-reconnect', { delayInMinutes: delay });
@@ -180,6 +196,9 @@ function connect() {
 }
 
 chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === CLEANUP_ALARM) enqueue(async () => {
+    if (cleanupPending) await clearRestrictions();
+  });
   if (alarm.name === 'aw-limiter-reconnect') connect();
 });
 

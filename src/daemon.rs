@@ -1,23 +1,18 @@
 mod budget_monitor;
 mod desktop_session;
+mod notifications;
 mod policy;
+mod timer_session;
 
 use std::{
-    collections::BTreeSet,
-    io,
-    net::SocketAddr,
-    path::PathBuf,
-    process::{ExitStatus, Stdio},
-    sync::Arc,
+    collections::BTreeSet, future::Future, net::SocketAddr, path::PathBuf, sync::Arc,
     time::Duration,
 };
 
-use jiff::Timestamp;
 use tokio::{
     net::TcpListener,
-    process::{Child, Command as ProcessCommand},
     sync::{Semaphore, broadcast, mpsc, oneshot, watch},
-    time::timeout,
+    time::{Instant, timeout},
 };
 use tracing::{error, info, warn};
 
@@ -45,7 +40,7 @@ use crate::{
             serve_startup_connection,
         },
     },
-    timer::{Timer, TimerCommand, TimerMode, TimerView},
+    timer::Timer,
     website::{bridge::WebsiteBridge, effective_rules},
 };
 
@@ -59,13 +54,79 @@ const EVENT_QUEUE_CAPACITY: usize = 128;
 const CONTROL_QUEUE_CAPACITY: usize = 32;
 const DASHBOARD_QUEUE_CAPACITY: usize = 16;
 const MAX_CLIENT_TASKS: usize = 32;
+const IPC_ACCEPT_RETRY_INITIAL: Duration = Duration::from_millis(100);
+const IPC_ACCEPT_RETRY_MAX: Duration = Duration::from_secs(5);
+
+fn next_ipc_accept_backoff(current: Duration) -> Duration {
+    current.saturating_mul(2).min(IPC_ACCEPT_RETRY_MAX)
+}
+
+#[derive(Debug)]
+struct IpcAcceptBackoff {
+    retry_after: Option<Instant>,
+    delay: Duration,
+}
+
+impl Default for IpcAcceptBackoff {
+    fn default() -> Self {
+        Self {
+            retry_after: None,
+            delay: IPC_ACCEPT_RETRY_INITIAL,
+        }
+    }
+}
+
+impl IpcAcceptBackoff {
+    fn deadline(&self) -> Option<Instant> {
+        self.retry_after
+    }
+
+    fn record_failure_at(&mut self, now: Instant) {
+        self.retry_after = Some(now + self.delay);
+        self.delay = next_ipc_accept_backoff(self.delay);
+    }
+
+    fn retry_elapsed(&mut self) {
+        self.retry_after = None;
+    }
+
+    fn accepted(&mut self) {
+        self.retry_after = None;
+        self.delay = IPC_ACCEPT_RETRY_INITIAL;
+    }
+}
+
+async fn accept_with_backoff<T, E, Accept, AcceptFuture>(
+    backoff: &mut IpcAcceptBackoff,
+    accept: Accept,
+) -> std::result::Result<T, E>
+where
+    Accept: FnOnce() -> AcceptFuture,
+    AcceptFuture: Future<Output = std::result::Result<T, E>>,
+{
+    if let Some(deadline) = backoff.deadline() {
+        tokio::time::sleep_until(deadline).await;
+        backoff.retry_elapsed();
+    }
+
+    match accept().await {
+        Ok(value) => {
+            backoff.accepted();
+            Ok(value)
+        }
+        Err(error) => {
+            backoff.record_failure_at(Instant::now());
+            Err(error)
+        }
+    }
+}
 
 struct Daemon {
     controller: EnforcementController,
     manual_focus: bool,
     timer: Timer,
     timer_path: PathBuf,
-    timer_dirty: bool,
+    expiry_retry: Option<Instant>,
     desktop_connected: bool,
     focus_error: Option<String>,
     policy: DashboardPolicy,
@@ -99,6 +160,7 @@ pub async fn run_with_backend(requested_backend: BackendKind) -> Result<()> {
     tokio::pin!(ctrl_c);
     let (startup_stop, mut startup_stop_rx) = mpsc::channel(1);
     let startup_client_limit = Arc::new(Semaphore::new(MAX_CLIENT_TASKS));
+    let mut startup_accept_backoff = IpcAcceptBackoff::default();
     let initialization = desktop_session::initialize(
         requested_backend,
         policy.settings.enforcement.restore_on_shutdown,
@@ -111,7 +173,7 @@ pub async fn run_with_backend(requested_backend: BackendKind) -> Result<()> {
                 info!("daemon shutdown requested during desktop initialization");
                 return Ok(());
             },
-            accepted = bound.listener.accept() => match accepted {
+            accepted = accept_with_backoff(&mut startup_accept_backoff, || bound.listener.accept()) => match accepted {
                 Ok((stream, _)) => {
                     let Ok(permit) = startup_client_limit.clone().try_acquire_owned() else {
                         warn!("too many active IPC clients during startup; rejecting connection");
@@ -128,8 +190,7 @@ pub async fn run_with_backend(requested_backend: BackendKind) -> Result<()> {
                     });
                 }
                 Err(error) => {
-                    warn!(%error, "failed to accept startup IPC client");
-                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    warn!(%error, "failed to accept startup IPC client; backing off before retry");
                 }
             },
             signal = &mut ctrl_c => {
@@ -162,6 +223,13 @@ pub async fn run_with_backend(requested_backend: BackendKind) -> Result<()> {
             "invalid timer state was preserved; continuing with a fresh timer"
         );
     }
+
+    // Finish fallible listener setup before reapplying a persisted Focus session.
+    // Otherwise a bind failure here could leave aw-limiter-owned windows hidden.
+    let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).await?;
+    let authority = listener.local_addr()?.to_string();
+    let dashboard_url = format!("http://{authority}/");
+
     daemon.settle_timer().await;
     if daemon.timer.enforcing_focus()
         && let Err(error) = daemon.sync_focus().await
@@ -171,9 +239,6 @@ pub async fn run_with_backend(requested_backend: BackendKind) -> Result<()> {
     daemon.publish_site_rules();
     daemon.publish_status();
 
-    let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).await?;
-    let authority = listener.local_addr()?.to_string();
-    let dashboard_url = format!("http://{authority}/");
     let (dashboard_requests, mut dashboard_rx) = mpsc::channel(DASHBOARD_QUEUE_CAPACITY);
     let dashboard_state = DashboardHttpState::new(
         dashboard_requests,
@@ -209,17 +274,18 @@ pub async fn run_with_backend(requested_backend: BackendKind) -> Result<()> {
     let client_limit = Arc::new(Semaphore::new(MAX_CLIENT_TASKS));
     let (desktop_event_tx, _) = broadcast::channel(EVENT_QUEUE_CAPACITY);
 
-    info!(backend = daemon.controller.backend().name(), socket = %crate::ipc::server::socket_path()?.display(), dashboard = %dashboard_url, "daemon started");
+    info!(backend = daemon.controller.backend().name(), socket = %bound.path().display(), dashboard = %dashboard_url, "daemon started");
+    let mut accept_backoff = IpcAcceptBackoff::default();
     loop {
         let timer_wait = daemon.timer_wait();
         tokio::select! {
             _ = tokio::time::sleep(timer_wait.unwrap_or_default()), if timer_wait.is_some() => {
                 daemon.settle_timer().await;
-                if daemon.timer_dirty {
+                if daemon.expiry_retry.is_some_and(|at| at <= Instant::now()) {
                     daemon.persist_expiry();
                 }
             },
-            accepted = bound.listener.accept() => match accepted {
+            accepted = accept_with_backoff(&mut accept_backoff, || bound.listener.accept()) => match accepted {
                 Ok((stream, _)) => {
                     let Ok(permit) = client_limit.clone().try_acquire_owned() else {
                         warn!("too many active IPC clients; rejecting connection");
@@ -235,7 +301,9 @@ pub async fn run_with_backend(requested_backend: BackendKind) -> Result<()> {
                         }
                     });
                 }
-                Err(error) => warn!(%error, "failed to accept local IPC client"),
+                Err(error) => {
+                    warn!(%error, "failed to accept local IPC client; backing off before retry");
+                }
             },
             Some(request) = request_rx.recv() => {
                 daemon.settle_timer().await;
@@ -285,6 +353,9 @@ pub async fn run_with_backend(requested_backend: BackendKind) -> Result<()> {
         }
     }
 
+    if daemon.expiry_retry.is_some() {
+        daemon.persist_expiry();
+    }
     event_task.abort();
     budget_task.abort();
     drop(dashboard_rx);
@@ -331,7 +402,7 @@ impl Daemon {
             controller,
             timer: Timer::default(),
             timer_path: Timer::path()?,
-            timer_dirty: false,
+            expiry_retry: None,
             manual_focus: false,
             desktop_connected: true,
             focus_error: None,
@@ -601,87 +672,6 @@ impl Daemon {
         result
     }
 
-    fn timer_wait(&self) -> Option<Duration> {
-        if self.timer_dirty {
-            return Some(Duration::from_secs(5));
-        }
-        self.timer.next_deadline_ms().map(|deadline| {
-            // Recheck the wall clock after suspend/resume and clock adjustments.
-            let ms = (deadline - Timestamp::now().as_millisecond()).clamp(0, 1000);
-            Duration::from_millis(ms as u64)
-        })
-    }
-
-    fn persist_expiry(&mut self) {
-        match self.timer.save(&self.timer_path) {
-            Ok(()) => self.timer_dirty = false,
-            Err(error) => {
-                self.timer_dirty = true;
-                warn!(%error, "could not save timer completion");
-            }
-        }
-    }
-
-    async fn settle_timer(&mut self) {
-        let now = Timestamp::now().as_millisecond();
-        let was_focusing = self.timer.enforcing_focus();
-        let completed = self.timer.expire(now);
-        let focus_mode_completed = self.timer.expire_focus_mode(now).is_some();
-        if completed.is_some() || focus_mode_completed {
-            self.persist_expiry();
-            if was_focusing != self.timer.enforcing_focus()
-                && let Err(error) = self.sync_focus().await
-            {
-                warn!(%error, "could not fully release completed Focus countdown");
-            }
-            if was_focusing != self.timer.enforcing_focus() {
-                self.publish_site_rules();
-            }
-            self.publish_status();
-            if let Some(mode) = completed {
-                notify_completion(mode);
-            }
-            if focus_mode_completed {
-                notify_focus_mode_completion();
-            }
-        }
-    }
-
-    async fn timer_request(&mut self, command: Option<TimerCommand>) -> Result<TimerView> {
-        self.settle_timer().await;
-        let now = Timestamp::now().as_millisecond();
-        if let Some(command) = command {
-            let mut next = self.timer.clone();
-            next.apply(command, now)?;
-            let focus_changed = self.timer.enforcing_focus() != next.enforcing_focus();
-            if !self.timer.focus_mode_running() && next.focus_mode_running() {
-                if self.policy.focus_apps.is_empty() && self.policy.focus_sites.is_empty() {
-                    return Err(Error::Config(
-                        "Focus Mode has no applications or websites selected".into(),
-                    ));
-                }
-                if !self.policy.focus_apps.is_empty() {
-                    self.controller.check_focus_capabilities()?;
-                }
-            }
-            if focus_changed && next.enforcing_focus() && !self.policy.focus_apps.is_empty() {
-                self.controller.check_focus_capabilities()?;
-            }
-            // A close request cannot be reversed. Commit the timer before applying it.
-            next.save(&self.timer_path)?;
-            self.timer = next;
-            self.timer_dirty = false;
-            if focus_changed {
-                if let Err(error) = self.sync_focus().await {
-                    warn!(%error, "timer updated but Focus could not be fully applied");
-                }
-                self.publish_status();
-                self.publish_site_rules();
-            }
-        }
-        Ok(self.timer.view(now))
-    }
-
     fn publish_policy(&self) -> Result<()> {
         let revision = self.budget_rules.borrow().revision + 1;
         let rules = BudgetRules::from_policy(revision, &self.policy);
@@ -864,88 +854,6 @@ fn dashboard_status(
         updated_at: DashboardStatus::timestamp_now(),
     })
 }
-const NOTIFICATION_TIMEOUT: Duration = Duration::from_secs(3);
-
-fn notify_completion(mode: TimerMode) {
-    let message = match mode {
-        TimerMode::Focus => "Your focus session is complete. Time for a break.",
-        TimerMode::ShortBreak | TimerMode::LongBreak => "Your break is complete. Ready to focus?",
-    };
-    spawn_notification(message, "desktop timer notification");
-}
-
-fn notify_focus_mode_completion() {
-    spawn_notification(
-        "Focus Mode ended. Your selected apps are available again.",
-        "Focus Mode notification",
-    );
-}
-
-fn spawn_notification(message: &'static str, description: &'static str) {
-    tokio::spawn(async move {
-        let mut command = ProcessCommand::new("notify-send");
-        command
-            .args(["--app-name=aw-limiter", "aw-limiter", message])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-
-        let mut child = match command.spawn() {
-            Ok(child) => child,
-            Err(error) => {
-                warn!(%error, notification = description, "could not send desktop notification");
-                return;
-            }
-        };
-        match wait_for_notification(&mut child, NOTIFICATION_TIMEOUT).await {
-            Ok(status) if status.success() => {}
-            Ok(status) => warn!(%status, notification = description, "desktop notification failed"),
-            Err(error) => warn!(%error, notification = description, "desktop notification failed"),
-        }
-    });
-}
-
-async fn wait_for_notification(child: &mut Child, wait_limit: Duration) -> io::Result<ExitStatus> {
-    match timeout(wait_limit, child.wait()).await {
-        Ok(result) => result,
-        Err(_) => {
-            // `kill_on_drop` also covers task cancellation during shutdown. Kill and reap here
-            // when the timeout itself fires so a hung notification helper cannot linger.
-            if let Err(error) = child.start_kill()
-                && error.kind() != io::ErrorKind::InvalidInput
-            {
-                warn!(%error, "could not stop timed-out notification process");
-            }
-            if let Err(error) = child.wait().await {
-                warn!(%error, "could not reap timed-out notification process");
-            }
-            Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "notification process exceeded its time limit",
-            ))
-        }
-    }
-}
-
-#[cfg(test)]
-mod notification_tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn hung_notification_helper_is_killed_and_reaped() {
-        let mut child = ProcessCommand::new("sleep")
-            .arg("30")
-            .kill_on_drop(true)
-            .spawn()
-            .expect("Linux test environment provides sleep");
-
-        let result = wait_for_notification(&mut child, Duration::from_millis(20)).await;
-
-        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
-        assert!(child.try_wait().unwrap().is_some());
-    }
-}
 async fn handle_request(request: ServerRequest, daemon: &mut Daemon, dashboard_url: &str) -> bool {
     let id = request.request.id;
     let mut stop = false;
@@ -1036,6 +944,7 @@ fn policy_status_reply(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::timer::{TimerCommand, TimerMode};
     use crate::{
         dashboard::ManagedAppProfile,
         desktop::{backends::mock::MockBackend, model::WindowId},
@@ -1053,11 +962,82 @@ mod tests {
         Json, Router,
         routing::{get, post},
     };
+    use jiff::Timestamp;
     use serde_json::{Value, json};
     use tokio::{
         io::{AsyncBufRead, AsyncWrite, AsyncWriteExt, BufReader},
         net::TcpListener,
     };
+
+    #[test]
+    fn ipc_accept_backoff_increases_and_stays_bounded() {
+        let now = Instant::now();
+        let mut backoff = IpcAcceptBackoff::default();
+        let expected = [
+            Duration::from_millis(100),
+            Duration::from_millis(200),
+            Duration::from_millis(400),
+            Duration::from_millis(800),
+            Duration::from_millis(1_600),
+            Duration::from_millis(3_200),
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+        ];
+
+        for delay in expected {
+            backoff.record_failure_at(now);
+            assert_eq!(backoff.deadline().unwrap() - now, delay);
+            backoff.retry_elapsed();
+        }
+
+        backoff.accepted();
+        backoff.record_failure_at(now);
+        assert_eq!(backoff.deadline().unwrap() - now, IPC_ACCEPT_RETRY_INITIAL);
+    }
+
+    #[tokio::test]
+    async fn ipc_accept_backoff_retries_after_an_error_and_recovers() {
+        let mut backoff = IpcAcceptBackoff::default();
+        let mut attempts = 0;
+
+        let failed = accept_with_backoff(&mut backoff, || async {
+            attempts += 1;
+            Err::<(), _>("temporary accept failure")
+        })
+        .await;
+
+        assert_eq!(failed, Err("temporary accept failure"));
+        assert_eq!(attempts, 1);
+
+        let recovered = tokio::time::timeout(
+            Duration::from_secs(1),
+            accept_with_backoff(&mut backoff, || async {
+                attempts += 1;
+                Ok::<(), &str>(())
+            }),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(recovered, Ok(()));
+        assert_eq!(attempts, 2);
+        assert_eq!(backoff.deadline(), None);
+    }
+
+    #[tokio::test]
+    async fn ipc_accept_backoff_wait_keeps_other_select_branches_available() {
+        let mut backoff = IpcAcceptBackoff::default();
+        backoff.record_failure_at(Instant::now());
+        let (ready_sender, mut ready_receiver) = mpsc::channel(1);
+        ready_sender.try_send(()).unwrap();
+
+        tokio::select! {
+            result = accept_with_backoff(&mut backoff, || async { Ok::<(), ()>(()) }) => {
+                panic!("the retry branch unexpectedly completed: {result:?}");
+            },
+            Some(()) = ready_receiver.recv() => {}
+        }
+    }
 
     fn profile(policy: &mut DashboardPolicy, app: &str) {
         policy.app_profiles.insert(
@@ -1105,6 +1085,32 @@ mod tests {
         .unwrap();
         acknowledgement.push(b'\n');
         writer.write_all(&acknowledgement).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn failed_expiry_save_keeps_deadline_across_requests() {
+        let directory = tempfile::tempdir().unwrap();
+        let backend = Arc::new(MockBackend::new(vec![]));
+        let mut daemon = Daemon::new(
+            backend,
+            DashboardPolicy::default(),
+            directory.path().join("policy.json"),
+            vec![],
+        )
+        .unwrap();
+        daemon.timer_path = directory.path().to_owned();
+        daemon.persist_expiry();
+        let retry = daemon.expiry_retry.unwrap();
+        for _ in 0..3 {
+            daemon.timer_request(None).await.unwrap();
+            assert_eq!(daemon.expiry_retry, Some(retry));
+        }
+        daemon.expiry_retry = Some(Instant::now());
+        assert_eq!(daemon.timer_wait(), Some(Duration::ZERO));
+        daemon.timer_path = directory.path().join("timer.json");
+        daemon.persist_expiry();
+        assert!(daemon.expiry_retry.is_none());
+        assert!(daemon.timer_path.is_file());
     }
 
     #[tokio::test]

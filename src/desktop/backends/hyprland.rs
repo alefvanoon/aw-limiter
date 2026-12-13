@@ -233,7 +233,12 @@ impl HyprlandBackend {
     }
 
     async fn dispatch(&self, command: &str) -> Result<()> {
-        let response = self.request(&format!("dispatch {command}")).await?;
+        let mut response = self.request(&format!("dispatch {command}")).await?;
+        // Only retry an explicit syntax rejection, never an ambiguous timeout.
+        if String::from_utf8_lossy(&response).contains("dispatch in lua is a shorthand") {
+            let lua = lua_dispatch(command)?;
+            response = self.request(&format!("dispatch {lua}")).await?;
+        }
         let response = String::from_utf8_lossy(&response);
         if response.trim().eq_ignore_ascii_case("ok") {
             Ok(())
@@ -646,7 +651,6 @@ async fn request_path(path: &Path, identity: (u64, u64), command: &str) -> Resul
             return Err(std::io::Error::other("Hyprland command socket changed"));
         }
         stream.write_all(command.as_bytes()).await?;
-        stream.write_all(b"\n").await?;
         // Hyprland treats each request as a short-lived connection. Half-close
         // the request side, read to EOF, and drop the stream immediately after.
         stream.shutdown().await?;
@@ -1057,6 +1061,25 @@ fn normalize_address(address: &str) -> Option<String> {
     }
     let value = u64::from_str_radix(address, 16).ok()?;
     (value != 0).then(|| format!("0x{value:x}"))
+}
+
+fn lua_dispatch(command: &str) -> Result<String> {
+    let invalid = || Error::UnsupportedOperation("invalid Hyprland dispatcher".into());
+    if let Some(address) = command.strip_prefix("closewindow address:") {
+        let address = normalize_address(address).ok_or_else(invalid)?;
+        return Ok(format!(
+            "hl.dsp.window.close({{ window = 'address:{address}' }})"
+        ));
+    }
+    let (workspace, address) = command
+        .strip_prefix("movetoworkspacesilent ")
+        .and_then(|args| args.split_once(",address:"))
+        .ok_or_else(invalid)?;
+    validate_workspace_target(workspace)?;
+    let address = normalize_address(address).ok_or_else(invalid)?;
+    Ok(format!(
+        "hl.dsp.window.move({{ workspace = '{workspace}', follow = false, window = 'address:{address}' }})"
+    ))
 }
 
 fn move_to_workspace_command(workspace: &str, address: &str) -> Result<String> {
@@ -1580,6 +1603,15 @@ mod tests {
         );
         assert_eq!(restore, "movetoworkspacesilent 3,address:0xa");
         assert_eq!(close, "closewindow address:0xa");
+        assert_eq!(
+            lua_dispatch(&close).unwrap(),
+            "hl.dsp.window.close({ window = 'address:0xa' })"
+        );
+        assert_eq!(
+            lua_dispatch(&hide).unwrap(),
+            "hl.dsp.window.move({ workspace = 'special:aw-limiter-test', follow = false, window = 'address:0xa' })"
+        );
+        assert!(lua_dispatch("movetoworkspacesilent bad'quote,address:0xa").is_err());
         for command in [hide, restore, close] {
             assert!(!command.contains("kill"));
             assert!(!command.contains("force"));
@@ -1714,7 +1746,7 @@ mod tests {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut request = Vec::new();
             stream.read_to_end(&mut request).await.unwrap();
-            assert_eq!(request, b"j/clients\n");
+            assert_eq!(request, b"j/clients");
             stream.write_all(b"[]").await.unwrap();
         });
 

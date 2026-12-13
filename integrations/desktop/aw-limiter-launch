@@ -1,0 +1,70 @@
+#!/bin/sh
+set -eu
+
+bin=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+cli="$bin/aw-limiter"
+config=${XDG_CONFIG_HOME:-}
+case "$config" in /*) ;; *) config="$HOME/.config" ;; esac
+entry="$config/autostart/aw-limiter.desktop"
+
+message() {
+    printf '%s\n' "$1" >&2
+    if command -v notify-send >/dev/null; then
+        notify-send --icon=aw-limiter aw-limiter "$1" || true
+    fi
+}
+
+# Desktop Exec uses its own quoting and field codes, independent of the shell.
+desktop_path() {
+    case "$bin" in
+        *'"'*|*'\\'*|*'$'*|*'`'*|*'
+'*) message "Unsupported characters in installation path"; exit 1 ;;
+    esac
+    printf '%s' "$bin" | sed 's/%/%%/g'
+}
+
+case "${1:-}" in
+    --install-entry)
+        path=$(desktop_path)
+        while IFS= read -r line; do
+            case "$line" in
+                Exec=aw-limiter-launch*) printf 'Exec="%s/aw-limiter-launch"%s\n' "$path" "${line#Exec=aw-limiter-launch}" ;;
+                *) printf '%s\n' "$line" ;;
+            esac
+        done < "$2"
+        exit ;;
+    --enable-autostart)
+        path=$(desktop_path)
+        mkdir -p "$config/autostart"
+        tmp=$(mktemp "$entry.XXXXXX")
+        trap 'rm -f -- "$tmp"' EXIT
+        printf '[Desktop Entry]\nType=Application\nName=aw-limiter daemon\nExec="%s/aw-limiter" daemon\nTerminal=false\n' "$path" > "$tmp"
+        mv -fT "$tmp" "$entry"
+        message "The daemon will start at login on desktops supporting XDG Autostart."
+        exit ;;
+    --disable-autostart)
+        rm -f -- "$entry"
+        message "Disabled XDG Autostart for aw-limiter."
+        exit ;;
+    '') ;;
+    *) exit 2 ;;
+esac
+
+dashboard() {
+    "$cli" dashboard 2>/dev/null | sed -nE 's|^aw-limiter dashboard: (http://127\.0\.0\.1:[0-9]+/?)$|\1|p'
+}
+
+url=$(dashboard)
+if [ -z "$url" ]; then
+    nohup "$cli" daemon </dev/null >/dev/null 2>&1 &
+    for attempt in $(seq 1 50); do
+        sleep 0.1
+        url=$(dashboard)
+        [ -z "$url" ] || break
+    done
+fi
+if [ -z "$url" ]; then
+    message "Cannot reach the dashboard. Run aw-limiter doctor in a terminal."
+    exit 1
+fi
+xdg-open "$url" || { message "Open $url in your browser."; exit 1; }

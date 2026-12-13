@@ -35,6 +35,12 @@ pub struct BoundSocket {
     _lock_file: File,
 }
 
+impl BoundSocket {
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
 impl Drop for BoundSocket {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);

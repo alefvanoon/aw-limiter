@@ -1,0 +1,14 @@
+name: Feature request
+description: Suggest an improvement to aw-limiter
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What are you trying to do?
+      description: Describe your workflow and the difficulty you encountered.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: How would you like aw-limiter to help?

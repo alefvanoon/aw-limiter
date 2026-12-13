@@ -1,2 +1,6 @@
 /target/
 /.superpowers/
+
+/dist/
+/THIRD_PARTY_LICENSES.tsv
+/THIRD_PARTY_NOTICES.html
