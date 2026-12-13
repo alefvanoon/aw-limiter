@@ -215,7 +215,8 @@ jobs:
           test -c "/dev/dri/${card##*/}"
           echo "AQ_DRM_DEVICES=/dev/dri/${card##*/}" >> "$GITHUB_ENV"
           if systemctl is-active --quiet seatd.service; then sudo systemctl stop seatd.service; fi
-          sudo systemd-run --unit=aw-test-seatd --setenv=SEATD_VTBOUND=0 /usr/bin/seatd -g "$(id -gn)"
+          seatd_path=$(command -v seatd)
+          sudo systemd-run --unit=aw-test-seatd --setenv=SEATD_VTBOUND=0 "$seatd_path" -g "$(id -gn)"
           echo "SEATD_SOCK=/run/seatd.sock" >> "$GITHUB_ENV"
 
       - name: Install Rust toolchain
