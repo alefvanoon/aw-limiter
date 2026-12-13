@@ -1,8 +1,7 @@
 #!/bin/sh
 set -eu
 
-repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
-cd "$repo_root"
+script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 
 for executable in dbus-run-session; do
     if ! command -v "$executable" >/dev/null 2>&1; then
@@ -12,7 +11,7 @@ for executable in dbus-run-session; do
 done
 
 if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
-    exec dbus-run-session -- sh "$repo_root/scripts/test-hyprland-runtime.sh" "$@"
+    exec dbus-run-session -- sh "$script_dir/${0##*/}" "$@"
 fi
 
 hyprland_binary=${HYPRLAND_BINARY:-}
@@ -28,6 +27,7 @@ fi
 
 # Leave room for Hyprland's commit/timestamp signature in sockaddr_un.
 if [ -z "${AW_LIMITER_TEST_BINARY:-}" ]; then
+    cd "$script_dir/.."
     : "${AQ_DRM_DEVICES:?Select a dedicated virtual DRM device for the isolated Hyprland test}"
 fi
 test_dir=$(mktemp -d /tmp/aw.XXXXXXXX)
